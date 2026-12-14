@@ -36,7 +36,7 @@
   const first = line => { const p = people(line)[0]; return p ? (p.name || p.email.split('@')[0]) : ''; };
 
   // Who this mailbox writes with most, from mail headers alone: [{ key, names, threads, last }]
-  function tally(heads, me) {
+  function tally(heads, me, top = 8) {
     const mine = mineBy(me), by = new Map();
     for (const h of heads) {
       const seen = new Set();
@@ -53,7 +53,7 @@
     }
     return [...by.values()].map(b => ({ key: b.key, names: [...b.names].slice(0, 3), threads: b.threads.size, last: b.last }))
       .filter(b => b.threads > 1 || by.size < 4)
-      .sort((a, b) => b.threads - a.threads || b.last - a.last).slice(0, 8);
+      .sort((a, b) => b.threads - a.threads || b.last - a.last).slice(0, top);
   }
 
   // ---- reading --------------------------------------------------------------
@@ -77,6 +77,10 @@
   async function buyers(onStep = () => {}) {
     const me = meet().gmail.email;
     onStep('Looking at who you write with');
+    if (meet().stores()) {   // the newest 2,000 stored mails: one call, no Gmail round trips
+      const heads = await meet().api('/api/mail/heads');
+      return tally(heads, me, 12);
+    }
     const q = `newer_than:${WINDOW.look}d -category:promotions -category:social -category:forums`;
     const found = (await meet().mailGet(`messages?maxResults=${WINDOW.mails}&q=${encodeURIComponent(q)}`)).messages || [];
     let done = 0;
@@ -94,6 +98,15 @@
     const me = meet().gmail.email, mine = mineBy(me);
     const q = (/^\S+\.\S+$/.test(who) ? `{from:${who} to:${who} cc:${who}}` : who) + ` newer_than:${WINDOW.read}d`;
     onStep('Finding the mail');
+    if (meet().stores()) {
+      const stored = await meet().api(`/api/mail/threads?who=${encodeURIComponent(who)}`);
+      onStep(`Reading the mail · ${stored.length} threads`);
+      return stored.map(t => {
+        const msgs = t.mails.length > 14 ? [...t.mails.slice(0, 2), ...t.mails.slice(-12)] : t.mails;
+        return { id: t.id, mails: msgs.map(m => ({ ...m, date: new Date(m.when).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }),
+          text: ownWords(m.text).slice(0, 1800), mine: mine((people(m.from)[0] || { email: '' }).email) })) };
+      }).filter(t => t.mails.length);
+    }
     const found = (await meet().mailGet(`threads?maxResults=${WINDOW.threads}&q=${encodeURIComponent(q)}`)).threads || [];
     let done = 0;
     const threads = await pool(found, 3, async f => {
@@ -304,9 +317,17 @@ ${SAFE}`;
   const link = (board, order, mail) => `https://mail.google.com/mail/?authuser=${encodeURIComponent(board.email)}#all/${(order.mails[mail] || {}).thread || ''}`;
 
   // ---- kept in this browser -------------------------------------------------
-  function keep(board) { try { board ? localStorage.setItem(KEEP, JSON.stringify(board)) : localStorage.removeItem(KEEP); } catch (e) { /* too big or blocked: lasts this visit */ } }
+  // `share`: also save it on the link's server, so the next open (or the phone app) does not sort it again.
+  function keep(board, share = true) {
+    try { board ? localStorage.setItem(KEEP, JSON.stringify(board)) : localStorage.removeItem(KEEP); } catch (e) { /* too big or blocked: lasts this visit */ }
+    if (share && board && meet().stores()) meet().api(`/api/boards?who=${encodeURIComponent(board.who)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(board) }).catch(() => {});
+  }
+  const saved = who => meet().stores() ? meet().api(`/api/boards?who=${encodeURIComponent(who)}`).then(r => r.board).catch(() => null) : Promise.resolve(null);
+  const latest = () => meet().stores() ? meet().api('/api/boards').then(r => r.board).catch(() => null) : Promise.resolve(null);
+  // The saved board holding a style, or the buyer to read for it.
+  const findStyle = style => meet().stores() ? meet().api(`/api/boards?style=${encodeURIComponent(style)}`).catch(() => ({})) : Promise.resolve({});
   function kept() { try { return JSON.parse(localStorage.getItem(KEEP)) || null; } catch (e) { return null; } }
 
-  root.SaffronOrders = { WINDOW, buyers, read, today, asText, mailsOf, link, keep, kept,
+  root.SaffronOrders = { WINDOW, buyers, read, today, asText, mailsOf, link, keep, kept, saved, latest, findStyle,
     _: { people, partyOf, tally, ownWords, settle, rank, pool, STAGES, KINDS } };
 })(typeof window !== 'undefined' ? window : globalThis);

@@ -18,7 +18,8 @@ self.addEventListener('notificationclick', e => {
   const url = new URL(e.notification.data.url || '/', self.location.origin).href;
   e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async list => {
     const open = list.find(c => c.url.startsWith(self.location.origin));
-    if (open) { await open.focus(); return open.navigate ? open.navigate(url).catch(() => {}) : undefined; }
+    // Already open: tell the page (iPhone cannot move an open app to a new address), then bring it forward.
+    if (open) { open.postMessage({ open: url }); return open.focus(); }
     return self.clients.openWindow(url);
   }));
 });

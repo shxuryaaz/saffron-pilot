@@ -201,6 +201,13 @@
   }
   // Before a question: a pass about to run out is renewed while the key press
   // that asked the question still counts as a click.
+  // Stored mail and saved boards on the link's own server (a pack with `gmail`).
+  const api = async (path, init = {}) => {
+    const r = await fetch(path, { ...init, headers: { 'x-saffron-pass': settings().key, ...(init.headers || {}) } });
+    if (r.status === 401) throw new Error('This link did not take the access code. Open Settings and enter it again.');
+    if (!r.ok) throw new Error('Saffron did not answer. Try again in a minute.');
+    return r.json();
+  };
   const fresh = () => proxied() ? (mailOn() ? Promise.resolve(true) : connect().catch(() => false)) : (gmail.email && !gmail.gaveUp && pack().googleClientId && Date.now() > gmail.until - 240000)
     ? connect({ quiet: true }).catch(() => false) : Promise.resolve(mailOn());
   const disconnect = () => { gmail.token = ''; gmail.until = 0; gmail.email = ''; write(K.mail, ''); try { sessionStorage.removeItem(K.mail); } catch (e) { /* nothing kept */ } };
@@ -378,7 +385,7 @@ An answer that cites nothing still ends with the line SOURCES.`;
     return finish(text, { transcript, mails, email: board ? board.email : gmail.email, board, files });
   }
 
-  root.SaffronMeet = { MODEL, settings, save, openai, answer, connect, disconnect, fresh, library, mailGet, mailOf, call,
+  root.SaffronMeet = { MODEL, settings, save, openai, answer, connect, disconnect, fresh, library, mailGet, mailOf, call, api, stores: () => !!proxied(),
     gmail: { get on() { return mailOn(); }, get email() { return gmail.email; }, get ready() { return !!(pack().googleClientId || proxied()); } },
     _: { flatten, findQuote, timeBefore, shown, finish, bodyOf } };
 })(typeof window !== 'undefined' ? window : globalThis);

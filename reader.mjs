@@ -23,7 +23,10 @@ create table if not exists mail_boxes (
   primary key (mailbox, gmail_id));
 create table if not exists boxes (
   mailbox text primary key, oldest bigint, newest bigint, backfilled int not null default 0,
-  done boolean not null default false, error text, updated_at timestamptz not null default now());`;
+  done boolean not null default false, error text, updated_at timestamptz not null default now());
+create table if not exists boards (
+  mailbox text not null, who text not null, board jsonb not null, read_at timestamptz not null default now(),
+  primary key (mailbox, who));`;
 
 // ---- a Gmail message as stored: pure, so it is checked in reader.test.mjs ----
 const text = data => Buffer.from(data, 'base64url').toString('utf8');
@@ -124,13 +127,18 @@ async function backfill(email, box) {
   return true;
 }
 
+// When the reader last went round its loop; /health reports trouble if it stops.
+export const beat = { on: false, at: 0 };
+
 export async function run() {
   if (!sql) return console.log('No DATABASE_URL: reader off');
   await sql.unsafe(SCHEMA);
   for (const { email } of keys()) await sql`insert into boxes (mailbox) values (${email}) on conflict do nothing`;
   await sql`update boxes set done = false where done and backfilled < ${LIMIT}`;   // the limit was raised: carry on (an empty page marks it done again)
   let last = 0;
+  beat.on = true;
   for (;;) {
+    beat.at = Date.now();
     let busy = false;
     for (const { email } of keys()) {
       try {

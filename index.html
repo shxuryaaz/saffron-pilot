@@ -16,10 +16,12 @@
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
 </head>
 <body>
+<div class="splash" id="splash" aria-hidden="true"><img src="/icon-512.png" alt="" onerror="this.remove()"><p id="splash-name"></p><span class="spin"></span></div>
 <!-- Phones only: a bar with the menu button; the side panel slides in over the page. -->
 <header class="topbar">
   <button id="menu" type="button" aria-label="Menu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
-  <span class="name">Saffron</span>
+  <img class="mark" src="/icon-180.png" alt="" onerror="this.remove()">
+  <span class="name" id="bar-name">Saffron</span>
   <button id="new-top" class="new-top" type="button" aria-label="New topic"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
 </header>
 <div class="scrim" id="scrim"></div>
@@ -47,6 +49,10 @@
   <button class="plain" id="today-open" type="button" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
     Today’s list
+  </button>
+  <button class="plain" id="mail-status" type="button">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2" y="3.5" width="12" height="9" rx="1.5"/><path d="m2.5 4.5 5.5 4 5.5-4"/></svg>
+    Your mail
   </button>
   <button class="plain" id="test-push" type="button">
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11Z"/><path d="M6.5 14a1.6 1.6 0 0 0 3 0"/></svg>
@@ -201,12 +207,36 @@
     } catch (e) { toast('Could not turn on notifications on this phone.'); }
   });
 
-  // Opened from a notification: ask its question straight away.
-  const ask = /[#&]ask=([^&]+)/.exec(location.hash);
-  if (ask) {
-    history.replaceState(null, '', location.pathname);
-    setTimeout(() => { $('q').value = decodeURIComponent(ask[1]); $('q').dispatchEvent(new Event('input')); $('ask').requestSubmit(); }, 500);
-  }
+  // The client's name in the bar and on the splash.
+  const company = (window.SaffronPack || {}).company || 'Saffron';
+  $('bar-name').textContent = company; $('splash-name').textContent = company;
+  // The splash lifts once the page and its fonts are in.
+  const lift = () => { $('splash').classList.add('gone'); setTimeout(() => $('splash').remove(), 500); };
+  Promise.all([document.fonts ? document.fonts.ready : null, new Promise(r => setTimeout(r, 350))]).then(lift, lift);
+
+  // Opened from a notification (#order=OB2882186), or tapped while open (a message from the worker).
+  const go = hash => {
+    const o = /[#&]order=([^&]+)/.exec(hash), a = /[#&]ask=([^&]+)/.exec(hash);
+    if (o) window.SaffronApp.openStyle(decodeURIComponent(o[1]));
+    else if (a) window.SaffronApp.ask(decodeURIComponent(a[1]));
+  };
+  if (/[#&](order|ask)=/.test(location.hash)) { const h = location.hash; history.replaceState(null, '', location.pathname); setTimeout(() => go(h), 600); }
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) go(new URL(e.data.open, location.href).hash); });
+
+  // Your mail: how much is in, how far back, when new mail was last checked. Counts only.
+  const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
+  const day = ms => new Date(ms).toLocaleDateString('en-GB', { day: 'numeric', month: 'short' });
+  $('mail-status').addEventListener('click', async () => {
+    try {
+      const boxes = await window.SaffronMeet.api('/api/mail/status');
+      window.SaffronApp.openSheet({ title: 'Your mail', about: company,
+        parts: boxes.map(b => [b.name.charAt(0).toUpperCase() + b.name.slice(1) + (b.you ? ' · this app' : ''), [
+          `${b.stored.toLocaleString('en-IN')} mails read`,
+          b.oldest ? `Goes back to ${day(b.oldest)}` : 'Starting',
+          b.failing ? 'New mail could not be read just now. It will try again.' : `New mail checked ${ago(b.checked)}`]]),
+        from: 'Counts only. Saffron reads mail; it never sends, deletes or changes any.' });
+    } catch (e) { toast(e.message); }
+  });
 })();
 </script>
 </body>

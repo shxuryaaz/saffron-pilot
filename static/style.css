@@ -460,6 +460,25 @@ body.boarding #board-open { background: var(--surface); border-color: var(--ink)
 .toast[hidden] { display: none; }
 #test-push { margin-top: 0; }
 
+/* ---- the kit: splash, brand mark, working bar ---- */
+.splash { position: fixed; z-index: 100; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 14px;
+  background: #fff; transition: opacity .4s var(--ease), visibility .4s; }
+.splash img { width: 96px; height: 96px; border-radius: 22px; }
+.splash p { margin: 0; font: 500 17px/1.2 var(--display); letter-spacing: -.01em; color: var(--ink); }
+.splash .spin { width: 18px; height: 18px; border: 2px solid var(--line); border-top-color: var(--red); border-radius: 50%; animation: turn .8s linear infinite; }
+.splash.gone { opacity: 0; visibility: hidden; }
+@keyframes turn { to { transform: rotate(360deg); } }
+.topbar .mark { width: 28px; height: 28px; border-radius: 7px; margin-left: 2px; }
+/* a thin moving line under the bar while Saffron is working */
+.topbar::after { content: ""; position: absolute; left: 0; right: 0; bottom: -1px; height: 2px; background: linear-gradient(90deg, transparent, var(--red), transparent);
+  background-size: 40% 100%; background-repeat: no-repeat; opacity: 0; transition: opacity .3s; animation: sweep 1.2s ease-in-out infinite; }
+body.thinking .topbar::after, body.working .topbar::after { opacity: 1; }
+@keyframes sweep { from { background-position: -40% 0; } to { background-position: 140% 0; } }
+/* while an answer is on its way: three dots in a bubble */
+.qa .wait { display: inline-flex; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 18px 18px 18px 4px; background: var(--surface); border: 1px solid var(--line); }
+.qa .wait::before { content: ""; width: 26px; height: 6px; background: radial-gradient(circle 3px, var(--text-3) 95%, transparent) 0 0 / 10px 6px repeat-x; animation: pulse 1s ease-in-out infinite; }
+#mail-status { margin-top: 0; }
+
 /* ---- phones: a top bar, the side panel slides in from the left, and the chat scrolls
    between the bar and the ask box pinned at the bottom. Orders and Today's list fill the screen. ---- */
 .topbar, .scrim { display: none; }
@@ -471,7 +490,7 @@ body.boarding #board-open { background: var(--surface); border-color: var(--ink)
   .topbar button { width: 40px; height: 40px; border: 0; border-radius: 10px; background: none; display: grid; place-items: center; color: var(--ink); }
   .topbar button:active { background: var(--sunken); }
   .topbar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
-  .topbar .name { font: 500 17px/1 var(--display); letter-spacing: -.01em; }
+  .topbar .name { font: 500 16px/1.1 var(--display); letter-spacing: -.01em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .topbar .new-top { margin-left: auto; }
 
   .side { position: fixed; z-index: 30; top: 0; left: 0; bottom: 0; width: min(300px, 84vw); padding: calc(22px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));

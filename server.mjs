@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { extname, join, normalize } from 'node:path';
 import * as webpush from 'web-push';
-import { run, gmail, sql } from './reader.mjs';
+import { run, gmail, sql, beat } from './reader.mjs';
 
 const ROOT = new URL('.', import.meta.url).pathname;
 // Answers and the orders board: GPT-6.2 Sol through OpenRouter (the 5 Dec plan). A question carrying a dropped PDF
@@ -33,8 +33,14 @@ if (process.env.VAPID_PUBLIC_KEY) webpush.setVapidDetails(process.env.RENDER_EXT
 // Only the phone makers' push services, so a caller cannot make us post somewhere else.
 const PUSH_HOSTS = /^(fcm\.googleapis\.com|updates\.push\.services\.mozilla\.com|web\.push\.apple\.com|[a-z0-9-]+\.notify\.windows\.com)$/;
 const STYLE = /OB ?\d{6,}/i;
-// The test shows what a real alert will look like: the newest buyer mail in this mailbox that names a style.
+// The test shows what a real alert will look like. It prefers an order already sorted (so the tap opens it at once),
+// else the newest buyer mail in this mailbox that names a style.
 async function testAlert() {
+  const [b] = sql ? await sql`select board from boards where mailbox = ${mailbox()} order by read_at desc limit 1`.catch(() => []) : [];
+  const orders = (b && b.board.orders) || [];
+  const o = orders.find(x => x.waiting && x.waiting.on === 'us') || orders[0];
+  if (o) return { title: o.waiting && o.waiting.on === 'us' ? `Waiting on us · ${o.name}` : `Update on ${o.name}`,
+                  body: o.now || `${b.board.who}: ${o.stage}`, url: `/#order=${encodeURIComponent(o.name)}`, tag: 'saffron-test' };
   const [m] = sql ? await sql`select m.from_addr, m.subject, m.body from mails m join mail_boxes b using (message_id)
     where b.mailbox = ${mailbox()} and m.from_addr not ilike ${'%' + (mailbox() || '@').split('@')[1] + '%'}
       and (m.subject ~* 'OB ?[0-9]{6,}' or m.body ~* 'OB ?[0-9]{6,}') order by m.sent_at desc limit 1`.catch(() => []) : [];
@@ -42,7 +48,7 @@ async function testAlert() {
   const style = ((m.subject.match(STYLE) || m.body.match(STYLE))[0]).replace(/\s/g, '').toUpperCase();
   const who = m.from_addr.replace(/\s*<.*>/, '').replace(/"/g, '').trim() || m.from_addr;
   return { title: `New mail on ${style}`, body: `${who}: ${m.subject.replace(/^((re|fwd?|fw):\s*)+/i, '')}`.slice(0, 160),
-           url: `/#ask=${encodeURIComponent(`What is the latest on ${style}?`)}`, tag: 'saffron-test' };
+           url: `/#order=${encodeURIComponent(style)}`, tag: 'saffron-test' };
 }
 async function push(req, res) {
   if (!passOk(req)) return say(res, 401, 'Wrong access code.');
@@ -116,6 +122,82 @@ async function mail(req, res, url) {
   catch (e) { console.error('gmail', e.message); say(res, 502, 'Gmail did not answer. Try again in a minute.'); }
 }
 
+// ---- Orders from the stored mail ----
+// The buyer list is worked out from the newest 2,000 stored mails; a buyer's threads come from the store too.
+const BUYER_MAILS = 2000;
+const json = async req => JSON.parse((await bodyOf(req)).toString() || 'null');
+const likeOf = s => '%' + s.replace(/[%_\\]/g, '\\$&') + '%';
+async function stored(req, res, url) {
+  if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+  if (!sql) return say(res, 503, 'No mail is stored on this link.');
+  const box = mailbox(), what = url.pathname.slice('/api/mail/'.length);
+  if (what === 'heads') {
+    const rows = await sql`select b.thread_id, (extract(epoch from m.sent_at) * 1000)::bigint ms, m.from_addr, m.to_addr, m.cc_addr
+      from mail_boxes b join mails m using (message_id) where b.mailbox = ${box} order by m.sent_at desc limit ${BUYER_MAILS}`;
+    return send(res, 200, rows.map(r => ({ thread: r.thread_id, when: Number(r.ms), from: r.from_addr, to: r.to_addr || '', cc: r.cc_addr || '' })));
+  }
+  if (what === 'threads') {
+    const who = (url.searchParams.get('who') || '').trim().toLowerCase();
+    if (!who || who.length > 200) return say(res, 400, 'Say whose mail.');
+    const like = likeOf(who), words = !/^\S+\.\S+$/.test(who);   // a domain or address, or words to find in the subject
+    const rows = await sql`with t as (
+        select b.thread_id, max(m.sent_at) last from mail_boxes b join mails m using (message_id)
+        where b.mailbox = ${box} and m.sent_at > now() - interval '90 days'
+          and (m.from_addr ilike ${like} or m.to_addr ilike ${like} or m.cc_addr ilike ${like} or (${words} and m.subject ilike ${like}))
+        group by 1 order by 2 desc limit 60)
+      select b.gmail_id, b.thread_id, m.from_addr, m.to_addr, m.cc_addr, m.subject, (extract(epoch from m.sent_at) * 1000)::bigint ms, m.files, left(m.body, 6000) body
+      from t join mail_boxes b on b.thread_id = t.thread_id and b.mailbox = ${box} join mails m using (message_id)
+      order by t.last desc, m.sent_at`;
+    const threads = new Map();
+    for (const r of rows) {
+      if (!threads.has(r.thread_id)) threads.set(r.thread_id, { id: r.thread_id, mails: [] });
+      threads.get(r.thread_id).mails.push({ id: r.gmail_id, thread: r.thread_id, from: r.from_addr || '', to: r.to_addr || '', cc: r.cc_addr || '',
+        subject: r.subject || '(no subject)', when: Number(r.ms), files: (r.files || []).map(f => f.name).filter(Boolean), text: r.body || '' });
+    }
+    return send(res, 200, [...threads.values()]);
+  }
+  if (what === 'status') {
+    const rows = await sql`select x.mailbox, x.backfilled, x.oldest, x.done, x.updated_at, x.error is not null failing,
+        (select count(*)::int from mail_boxes b where b.mailbox = x.mailbox) stored from boxes x order by x.mailbox`;
+    return send(res, 200, rows.map(r => ({ name: r.mailbox.split('@')[0], stored: r.stored, oldest: Number(r.oldest) || 0, done: r.done,
+      checked: r.updated_at, failing: r.failing, you: r.mailbox === box })));
+  }
+  say(res, 404, 'Not found.');
+}
+
+// Sorted boards are kept per mailbox and buyer, so opening one again costs nothing.
+async function boards(req, res, url) {
+  if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+  if (!sql) return say(res, 503, 'Nothing is stored on this link.');
+  const box = mailbox(), who = (url.searchParams.get('who') || '').trim().toLowerCase(), style = (url.searchParams.get('style') || '').trim();
+  if (req.method === 'PUT') {
+    if (Number(req.headers['content-length'] || 0) > 4e6) return say(res, 413, 'Too big.');
+    let board;
+    try { board = await json(req); } catch { return say(res, 400, 'Could not open what was sent.'); }
+    if (!who || !board || !Array.isArray(board.orders)) return say(res, 400, 'Not a board.');
+    await sql`insert into boards (mailbox, who, board) values (${box}, ${who}, ${sql.json(board)})
+      on conflict (mailbox, who) do update set board = excluded.board, read_at = now()`;
+    return send(res, 200, { ok: true });
+  }
+  if (style) {
+    // The board that has this style, or else the buyer to read for it (from the newest mail that names it).
+    const s = style.replace(/\s/g, ''), spaced = s.replace(/^([A-Za-z]+)(\d)/, '$1 $2');
+    const [b] = await sql`select board from boards where mailbox = ${box} and (board::text ilike ${likeOf(s)} or board::text ilike ${likeOf(spaced)})
+      order by read_at desc limit 1`;
+    if (b) return send(res, 200, { board: b.board });
+    const own = (box || '@').split('@')[1];
+    const [m] = await sql`select m.from_addr, m.to_addr, m.cc_addr from mails m join mail_boxes b using (message_id)
+      where b.mailbox = ${box} and (m.subject ilike ${likeOf(s)} or m.body ilike ${likeOf(s)} or m.subject ilike ${likeOf(spaced)} or m.body ilike ${likeOf(spaced)})
+      order by m.sent_at desc limit 1`;
+    const addr = m && [m.from_addr, m.to_addr, m.cc_addr].join(',').match(/[^\s<>",]+@[^\s<>",]+/g)?.find(a => !a.toLowerCase().endsWith('@' + own) && !/no-?reply|notif|mailer-daemon/i.test(a));
+    const buyer = addr ? (/^(gmail|googlemail|yahoo|outlook|hotmail|icloud|rediffmail)\./i.test(addr.split('@')[1]) ? addr.toLowerCase() : addr.split('@')[1].toLowerCase()) : '';
+    return send(res, 200, { buyer });
+  }
+  const [b] = who ? await sql`select board from boards where mailbox = ${box} and who = ${who}`
+                  : await sql`select board from boards where mailbox = ${box} order by read_at desc limit 1`;
+  send(res, 200, { board: b ? b.board : null });
+}
+
 async function file(res, path) {
   const safe = normalize(path);
   if (safe !== 'index.html' && !safe.startsWith('static/')) return say(res, 404, 'Not found.');
@@ -126,7 +208,8 @@ async function file(res, path) {
 createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
-    if (url.pathname === '/health') return send(res, 200, 'ok', 'text/plain');
+    // For UptimeRobot and Render: 200 while the page and the mail reader are alive, 503 if the reader has stalled.
+    if (url.pathname === '/health') return beat.on && Date.now() - beat.at > 10 * 60e3 ? send(res, 503, 'mail reader stalled', 'text/plain') : send(res, 200, 'ok', 'text/plain');
     if (url.pathname === '/manifest.webmanifest') return send(res, 200, manifest(), 'application/manifest+json');
     if (url.pathname === '/sw.js') return send(res, 200, await readFile(join(ROOT, 'sw.js')), 'text/javascript');
     if (url.pathname === '/api/push/key') return send(res, 200, process.env.VAPID_PUBLIC_KEY || '', 'text/plain');
@@ -136,6 +219,8 @@ createServer(async (req, res) => {
     if (url.pathname === '/static/pack.js') return send(res, 200, pack(), 'text/javascript');
     if (url.pathname === '/api/ai') return await ai(req, res, url);
     if (url.pathname.startsWith('/api/gmail/')) return await mail(req, res, url);
+    if (url.pathname.startsWith('/api/mail/')) return await stored(req, res, url);
+    if (url.pathname === '/api/boards') return await boards(req, res, url);
     if (url.pathname === '/') return await file(res, 'index.html');
     if (url.pathname.startsWith('/static/')) return await file(res, url.pathname.slice(1));
     say(res, 404, 'Not found.');

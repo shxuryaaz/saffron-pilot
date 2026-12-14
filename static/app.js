@@ -761,7 +761,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
     if ($('board').hidden || state.bv.mode === 'reading') return;
     $('board').hidden = true;
     document.body.classList.remove('boarding');
-    $('q').focus();
+    if (!matchMedia('(max-width: 700px)').matches) $('q').focus();
   }
   // Each of these starts from a click, so Google may open its window to renew the pass.
   async function withMail(then) {
@@ -778,7 +778,18 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
       showBoard('pick', { buyers });
     } catch (e) { showBoard(meet.gmail.on ? 'pick' : 'connect', { buyers: [], error: e.message }); }
   }
-  async function readBuyer(who) {
+  const norm = s => String(s || '').replace(/\s/g, '').toUpperCase();
+  const orderOf = (board, style) => board && board.orders.find(o => norm(o.name).includes(norm(style)));
+  async function readBuyer(who, { fresh = false, open = '' } = {}) {
+    if (!fresh) {   // sorted before: open it at once, at no cost
+      const was = await orders.saved(who);
+      if (was) {
+        state.board = was; orders.keep(was, false); drawTries();
+        const o = open && orderOf(was, open);
+        return o ? showBoard('order', { order: o.id }) : showBoard('board');
+      }
+    }
+    document.body.classList.add('working');
     showBoard('reading', { who, step: 'Finding the mail', buyers: state.bv.buyers });
     orb.setState('thinking');
     try {
@@ -789,16 +800,32 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
       });
       state.board = board;
       orb.setState('done');
-      showBoard('board');
+      const o = open && orderOf(board, open);
+      o ? showBoard('order', { order: o.id }) : showBoard('board');
       drawTries();
     } catch (e) {
       orb.setState('blocked');
       showBoard('pick', { buyers: state.bv.buyers || null, error: e.message });
       if (!state.bv.buyers) pickBuyer().then(() => { state.bv.error = e.message; drawBoard(); });
     }
+    document.body.classList.remove('working');
     rest();
   }
   const todaySheet = () => state.board && openSheet({ ...orders.today(state.board), copy: true });
+  // From a notification: open that style's order. A saved board opens at once; otherwise its buyer is read first.
+  async function openStyle(style) {
+    closeSheet();
+    let o = orderOf(state.board, style);
+    if (!o) {
+      const found = await orders.findStyle(style);
+      if (found.board) { state.board = found.board; orders.keep(found.board, false); drawTries(); o = orderOf(found.board, style); }
+      else if (found.buyer) { $('board').hidden = false; document.body.classList.add('boarding'); return withMail(() => readBuyer(found.buyer, { open: style })); }
+    }
+    if (!o) return ask(`What is the latest on ${style}?`);
+    $('board').hidden = false; document.body.classList.add('boarding');
+    showBoard('order', { order: o.id });
+  }
+  window.SaffronApp = { openStyle, openSheet, ask: q => ask(q) };
   // Under the ask box in the orders copy: the two things to press, not example questions.
   function drawTries() {
     $('tries').innerHTML = `<button type="button" data-act="board">${state.board ? `Orders · ${esc(state.board.who)}` : 'Orders from the mail'}</button>`
@@ -817,6 +844,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
       $('board-open').hidden = false;
       state.board = orders.kept();
       drawTries();
+      if (!state.board) orders.latest().then(b => { if (b && !state.board) { state.board = b; orders.keep(b, false); drawTries(); } });
     }
     $('out').parentNode.style.display = 'none';
     $('settings').hidden = false;
@@ -1060,11 +1088,14 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
     if (!state.busy) rest();
   }
 
+  const phone = () => matchMedia('(max-width: 700px)').matches;   // no keyboard popping up on a phone
   function newTopic() {
+    closeSheet();
+    if (!$('board').hidden) { $('board').hidden = true; document.body.classList.remove('boarding'); }
     if (state.busy) return;
     state.current = null;
     drawSide(); drawThread();
-    $('q').focus();
+    if (!phone()) $('q').focus();
   }
 
   const grow = () => { const q = $('q'); q.style.height = 'auto'; q.style.height = q.scrollHeight + 'px'; };
@@ -1119,7 +1150,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
       else if (act === 'back') showBoard('board');
       else if (act === 'today') todaySheet();
       else if (act === 'connect' || act === 'pick') withMail(pickBuyer);
-      else if (act === 'again') withMail(() => readBuyer(state.board.who));
+      else if (act === 'again') withMail(() => readBuyer(state.board.who, { fresh: true }));
     });
     $('board').addEventListener('submit', e => {
       e.preventDefault();
