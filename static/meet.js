@@ -85,6 +85,8 @@
     const list = cut >= 0 ? text.slice(cut).split('\n').slice(1) : [];
     const idx = flatten(ctx.transcript || '');
     const rows = [];
+    const mailRow = mail => ({ label: `${mail.subject} · ${mail.from.replace(/\s*<.*>/, '')}, ${mail.date}`, kind: 'Gmail',
+                               url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(ctx.email || '')}#all/${mail.thread}` });
     for (const line of list) {
       const m = line.match(/^\s*\[?(\d+)\]?[.:)]?\s*(meeting|web|mail|synq|order|sheet|pdf)\s*\|\s*(.+?)\s*$/i);
       if (!m) continue;
@@ -99,12 +101,11 @@
         row = note ? { label: note.title, kind: pack().kind, url: note.url } : { label: value, kind: 'Note not found' };
       } else if (kind === 'mail') {
         const mail = ctx.mails.get(value.trim());
-        row = mail ? { label: `${mail.subject} · ${mail.from.replace(/\s*<.*>/, '')}, ${mail.date}`, kind: 'Gmail',
-                       url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(ctx.email || '')}#all/${mail.thread}` }
-                   : { label: value, kind: 'Mail not found' };
+        row = mail ? mailRow(mail) : { label: value, kind: 'Mail not found' };
       } else if (kind === 'order') {
-        const o = ctx.board && ctx.board.orders.find(x => x.id === value.trim());
-        row = o ? { label: `${o.name} \u00b7 ${o.stage}`, kind: 'Orders', order: o.id } : { label: value, kind: 'Order not found' };
+        // The model sometimes files a mail id from ORDERS under "order": show that mail rather than a miss.
+        const o = ctx.board && ctx.board.orders.find(x => x.id === value.trim()), mail = !o && ctx.mails.get(value.trim());
+        row = o ? { label: `${o.name} \u00b7 ${o.stage}`, kind: 'Orders', order: o.id } : mail ? mailRow(mail) : { label: value, kind: 'Order not found' };
       } else if (kind === 'sheet') {
         // sheet | file number | sheet name | row number: the row has to be there
         const [n, name, r] = value.split('|').map(x => x.trim());

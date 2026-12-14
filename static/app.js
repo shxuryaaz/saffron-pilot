@@ -753,7 +753,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
     opening = true;                                   // the board itself rises in; no second move on top
     try {
       if (state.board) return showBoard(order && state.board.orders.some(o => o.id === order) ? 'order' : 'board', { order });
-      if (!meet.gmail.on) return showBoard('connect');
+      if (!meet.gmail.on) return pack.gmail ? withMail(pickBuyer) : showBoard('connect');   // a link that holds the mail key needs no Google window
       pickBuyer();
     } finally { opening = false; }
   }

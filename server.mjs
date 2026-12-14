@@ -19,6 +19,19 @@ const pack = () => `window.SaffronPack = ${JSON.stringify({
   notes: [],
 })};`;
 
+// The app's name and icons. Icons are Render secret files (base64 text), so the client's logo is not in this repo.
+const manifest = () => JSON.stringify({
+  name: `Saffron · ${process.env.COMPANY || 'Saffron'}`, short_name: 'Saffron', start_url: '/', scope: '/', display: 'standalone',
+  background_color: '#ffffff', theme_color: '#ffffff',
+  icons: [192, 512].map(n => ({ src: `/icon-${n}.png`, sizes: `${n}x${n}`, type: 'image/png', purpose: 'any' })),
+});
+// Installable needs a worker with a fetch handler; it passes everything to the network, so nothing is kept on the phone.
+const WORKER = "self.addEventListener('fetch', () => {});";
+const icon = async (res, n) => {
+  try { send(res, 200, Buffer.from((await readFile(`/etc/secrets/icon-${n}.png.b64`, 'utf8')).trim(), 'base64'), 'image/png'); }
+  catch { say(res, 404, 'Not found.'); }
+};
+
 const sha = s => createHash('sha256').update(String(s)).digest();
 const passOk = req => !!process.env.SAFFRON_PASS && timingSafeEqual(sha(req.headers['x-saffron-pass'] || ''), sha(process.env.SAFFRON_PASS));
 const send = (res, status, body, type = 'application/json') => { res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
@@ -80,6 +93,10 @@ createServer(async (req, res) => {
   const url = new URL(req.url, 'http://x');
   try {
     if (url.pathname === '/health') return send(res, 200, 'ok', 'text/plain');
+    if (url.pathname === '/manifest.webmanifest') return send(res, 200, manifest(), 'application/manifest+json');
+    if (url.pathname === '/sw.js') return send(res, 200, WORKER, 'text/javascript');
+    const ic = /^\/icon-(32|180|192|512)\.png$/.exec(url.pathname);
+    if (ic) return await icon(res, ic[1]);
     if (url.pathname === '/static/pack.js') return send(res, 200, pack(), 'text/javascript');
     if (url.pathname === '/api/ai') return await ai(req, res, url);
     if (url.pathname.startsWith('/api/gmail/')) return await mail(req, res, url);
