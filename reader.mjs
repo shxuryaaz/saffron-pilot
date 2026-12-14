@@ -128,6 +128,7 @@ export async function run() {
   if (!sql) return console.log('No DATABASE_URL: reader off');
   await sql.unsafe(SCHEMA);
   for (const { email } of keys()) await sql`insert into boxes (mailbox) values (${email}) on conflict do nothing`;
+  await sql`update boxes set done = false where done and backfilled < ${LIMIT}`;   // the limit was raised: carry on (an empty page marks it done again)
   let last = 0;
   for (;;) {
     let busy = false;
