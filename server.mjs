@@ -60,7 +60,7 @@ async function sendAll(note) {
     });
   }
 }
-const onSheetChange = async (name, changes) => { console.log(`sheet ${name}: ${changes.length} rows changed`); await sendAll(sheetNote(name, changes)); };
+const onSheetChange = (name, changes) => sendAll(sheetNote(name, changes));
 
 async function push(req, res) {
   if (!passOk(req)) return say(res, 401, 'Wrong access code.');

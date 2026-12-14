@@ -60,3 +60,9 @@ test('a sheet notification names the style and leads with a status change', () =
   assert.equal(n.body, 'Fabric Status: PENDING → COMPLETE (Main Sheet, row 3) · 1 more row');
   assert.match(n.url, /#ask=What%20is%20the%20fabric%20status%20of%20OB1/);
 });
+
+test('rows that look the same are matched in order, so an untouched duplicate is not a change', () => {
+  const r = (row, fabric) => ({ tab: 'T', row, style: 'OB1', cells: { 'STYLE NO': 'OB1', 'Fabric Name': 'Rib', 'Pending Quantity': fabric } });
+  assert.deepEqual(changesOf([r(2, '5'), r(3, '9')], [r(2, '5'), r(3, '9')]), []);
+  assert.deepEqual(changesOf([r(2, '5'), r(3, '9')], [r(2, '5'), r(3, '0')]).map(c => [c.row, c.what]), [[3, [['Pending Quantity', '9', '0']]]]);
+});

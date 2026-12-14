@@ -121,11 +121,14 @@ export function rowsOf(values) {
 // does not read as every row below it changing. Returns [{ style, tab, row, what: [[column, was, now]] , added }].
 const KEY_COLS = ['STYLE NO', 'PO NO', 'ORDER COLOR', 'Fabric Name', 'Fabric Colour'];
 const keyOf = r => [r.tab, ...KEY_COLS.map(c => (r.cells[c] || '').toUpperCase())].join('|');
+// Rows that look the same (1 in 10 in the real sheet) are told apart by their order: the 1st with the 1st, and so on.
+const keyed = rows => { const n = new Map(); return [...rows].sort((a, b) => a.tab.localeCompare(b.tab) || a.row - b.row)
+  .map(r => { const k = keyOf(r), i = (n.get(k) || 0) + 1; n.set(k, i); return [`${k}#${i}`, r]; }); };
 export function changesOf(before, after) {
-  const was = new Map(before.map(r => [keyOf(r), r]));
+  const was = new Map(keyed(before));
   const out = [];
-  for (const r of after) {
-    const k = keyOf(r), o = was.get(k);
+  for (const [k, r] of keyed(after)) {
+    const o = was.get(k);
     if (!o) { if (r.style) out.push({ style: r.style, tab: r.tab, row: r.row, added: true, what: [] }); continue; }
     const what = Object.keys({ ...o.cells, ...r.cells }).filter(c => (o.cells[c] || '') !== (r.cells[c] || '')).map(c => [c, o.cells[c] || '', r.cells[c] || '']);
     if (what.length) out.push({ style: r.style, tab: r.tab, row: r.row, added: false, what });
@@ -165,7 +168,13 @@ export async function syncSheets(onChange = () => {}) {
           on conflict (sheet_id) do update set name = excluded.name, modified = excluded.modified, tabs = excluded.tabs, rows = excluded.rows, error = null, synced_at = now()`;
       });
       console.log(`sheet ${f.name}: ${all.length} rows from ${tabs.length} tabs`);
-      if (was) { const changes = changesOf(before, all); if (changes.length) await onChange(f.name, changes); }
+      if (was) {
+        const changes = changesOf(before, all);
+        if (changes.length) {
+          console.log(`sheet ${f.name}: ${changes.length} rows changed, e.g. ${changes.slice(0, 3).map(c => `${c.tab} row ${c.row} (${c.added ? 'new' : c.what.map(w => w[0]).join(', ')})`).join('; ')}`);
+          await onChange(f.name, changes);
+        }
+      }
       break;
     }
   }
