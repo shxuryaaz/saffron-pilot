@@ -7,7 +7,9 @@ import { extname, join, normalize } from 'node:path';
 import { run, gmail } from './reader.mjs';
 
 const ROOT = new URL('.', import.meta.url).pathname;
-const MODEL = process.env.OPENAI_MODEL || 'gpt-5.6-luna';
+// Answers and the orders board: GPT-6.2 Sol through OpenRouter (the 5 Dec plan). A question carrying a dropped PDF
+// goes straight to OpenAI instead, since the PDF was uploaded there and OpenRouter cannot point at it.
+const MODEL = process.env.ANSWER_MODEL || 'openai/gpt-6.2-sol';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
 const mailbox = () => process.env.MAILBOX || (JSON.parse(process.env.GOOGLE_KEYS || '[]')[0] || {}).email;
 
@@ -47,26 +49,30 @@ async function ai(req, res, url) {
   const to = url.searchParams.get('to') || '';
   if (!passOk(req)) return say(res, 401, 'Wrong access code.');
   if (!ROUTES.some(([m, p]) => m === req.method && p.test(to))) return say(res, 404, 'Not something this link does.');
-  if (!process.env.OPENAI_API_KEY) return say(res, 503, 'This link is not set up to ask OpenAI yet.');
+  if (!process.env.OPENAI_API_KEY && !process.env.OPENROUTER_API_KEY) return say(res, 503, 'This link is not set up to ask a model yet.');
   seen = seen.filter(t => Date.now() - t < 3600e3);
   if (seen.length >= 400) return say(res, 429, 'This link has asked a lot in the last hour. Try again in a while.');
   seen.push(Date.now());
-  const headers = { authorization: `Bearer ${process.env.OPENAI_API_KEY}` };
-  let body;
+  let base = 'https://api.openai.com/v1/', key = process.env.OPENAI_API_KEY, model = MODEL.replace(/^openai\//, '');
+  let body, type = '';
   if (to === 'responses') {
     let ask;
     try { ask = JSON.parse(await bodyOf(req)); } catch { return say(res, 400, 'Could not open what was sent.'); }
     const kept = Object.fromEntries(FIELDS.filter(f => f in ask).map(f => [f, ask[f]]));
     if (kept.tools && !(Array.isArray(kept.tools) && kept.tools.every(t => t && t.type === 'function'))) return say(res, 400, 'Not something this link does.');
-    body = JSON.stringify({ ...kept, model: MODEL, stream: true, store: false, max_output_tokens: 8000 });
-    headers['content-type'] = 'application/json';
+    if (process.env.OPENROUTER_API_KEY && !JSON.stringify(kept.input || '').includes('"input_file"')) {
+      base = 'https://openrouter.ai/api/v1/'; key = process.env.OPENROUTER_API_KEY; model = MODEL;
+    }
+    body = JSON.stringify({ ...kept, model, stream: true, store: false, max_output_tokens: 8000 });
   } else if (req.method === 'POST') {
     body = await bodyOf(req);
-    headers['content-type'] = req.headers['content-type'] || '';
+    type = req.headers['content-type'] || '';
   }
   let r;
-  try { r = await fetch('https://api.openai.com/v1/' + to, { method: req.method, headers, body }); } catch { return say(res, 502, 'Could not reach OpenAI.'); }
-  if (!r.ok) console.error('openai', to, r.status);
+  const headers = { authorization: `Bearer ${key}`, 'content-type': to === 'responses' ? 'application/json' : type };
+  if (req.method === 'DELETE') delete headers['content-type'];
+  try { r = await fetch(base + to, { method: req.method, headers, body }); } catch { return say(res, 502, 'Could not reach the model.'); }
+  if (!r.ok) console.error('model', base, to, r.status);
   res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
   for await (const chunk of r.body) res.write(chunk);
   res.end();

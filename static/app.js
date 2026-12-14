@@ -185,7 +185,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
     const p = person(viewAs());
     $('sees').textContent = viewAs() ? cap(p.sees) + ' \u00b7 not recorded' : '';
     $('sees').classList.toggle('blocked', !!viewAs() && p.blocked);
-    $('fine').textContent = (ORDERS && meet.settings().served ? 'Mail, files and questions go to OpenAI through this link. '
+    $('fine').textContent = (ORDERS && meet.settings().served ? 'Mail, files and questions go to the model through this link. '
         : ORDERS ? 'Your key stays in this browser. Mail, files and questions go to OpenAI under your key. '
         : MEET ? 'Your key and the meeting stay in this browser. Questions go to OpenAI under your key. '
         : 'Runs on this Mac only. Your questions are recorded as yours, the same as in Slack. ')

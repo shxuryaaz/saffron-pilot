@@ -452,3 +452,60 @@ body.boarding #board-open { background: var(--surface); border-color: var(--ink)
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }
 }
+
+/* ---- phones: a top bar, the side panel slides in from the left, and the chat scrolls
+   between the bar and the ask box pinned at the bottom. Orders and Today's list fill the screen. ---- */
+.topbar, .scrim { display: none; }
+@media (max-width: 700px) {
+  :root { --bar: calc(52px + env(safe-area-inset-top)); }
+  body, body.open { display: block; height: 100dvh; overflow: hidden; }
+  .topbar { display: flex; align-items: center; gap: 6px; position: fixed; z-index: 15; top: 0; left: 0; right: 0; height: var(--bar);
+    padding: env(safe-area-inset-top) 8px 0; background: var(--canvas); border-bottom: 1px solid var(--line); }
+  .topbar button { width: 40px; height: 40px; border: 0; border-radius: 10px; background: none; display: grid; place-items: center; color: var(--ink); }
+  .topbar button:active { background: var(--sunken); }
+  .topbar svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.6; stroke-linecap: round; }
+  .topbar .name { font: 500 17px/1 var(--display); letter-spacing: -.01em; }
+  .topbar .new-top { margin-left: auto; }
+
+  .side { position: fixed; z-index: 30; top: 0; left: 0; bottom: 0; width: min(300px, 84vw); padding: calc(22px + env(safe-area-inset-top)) 16px calc(16px + env(safe-area-inset-bottom));
+    background: var(--canvas); border: 0; box-shadow: 0 0 40px rgba(10,10,10,.18); transform: translateX(-105%); transition: transform .3s var(--ease); }
+  body.menu .side { transform: none; }
+  .topics { max-height: none; }
+  #today-open { margin: 0; }
+  #today-open[hidden] { display: none; }
+  .scrim { display: block; position: fixed; z-index: 25; inset: 0; background: rgba(10,10,10,.3); opacity: 0; pointer-events: none; transition: opacity .3s; }
+  body.menu .scrim { opacity: 1; pointer-events: auto; }
+
+  .stage { position: fixed; top: var(--bar); left: 0; right: 0; bottom: 0; height: auto; }
+  .hello { padding: 22px 20px 0; }
+  .hello h1 { font-size: 30px; }
+  .hello p { font-size: 14px; max-width: 320px; }
+  #orb { top: 150px; bottom: auto; height: calc(100% - 330px); }
+  .dock { position: fixed; z-index: 10; left: 0; right: 0; bottom: 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom));
+    background: linear-gradient(to top, var(--canvas) 80%, rgba(250,250,250,0)); }
+  .tries { order: -1; margin: 0 0 8px; }
+  body.asked .tries { margin: 0; }
+  .ask { width: 100%; }
+
+  /* the chat: your question on the right as a bubble, the answer under it, sources as cards */
+  .thread, body.open .thread { position: fixed; z-index: 5; top: var(--bar); left: 0; right: 0; bottom: 0; padding: 18px 16px 190px;
+    border: 0; background: var(--canvas); opacity: 0; pointer-events: none; transform: none; }
+  body.open .thread { opacity: 1; pointer-events: auto; }
+  .qa + .qa { margin-top: 26px; padding-top: 0; border-top: 0; }
+  .qa h2 { width: fit-content; max-width: 86%; margin-left: auto; padding: 10px 14px; border-radius: 18px 18px 4px 18px;
+    background: var(--ink); color: #fff; font: 400 16px/1.4 var(--body); letter-spacing: 0; }
+  .qa .meta { text-align: right; }
+  .sources li { margin: 0 0 6px; padding: 10px 12px; background: var(--surface); border: 1px solid var(--line); border-radius: 12px; }
+
+  /* Orders and Today's list: full screen, with Back at the top left */
+  .board { position: fixed; z-index: 12; top: var(--bar); left: 0; right: 0; bottom: 0; padding: 56px 16px 40px; border-radius: 0; border: 0; box-shadow: none; }
+  body.boarding .dock { display: none; }
+  .sheet, .sheet.out { position: fixed; z-index: 13; top: var(--bar); left: 0; right: 0; bottom: 0; width: auto; padding: 56px 18px 40px;
+    border-radius: 0; border: 0; box-shadow: none; transform: none; animation: rise .4s var(--ease) both; }
+  .sheet.out { opacity: 0; transform: translateY(30px); }
+  .board .shut, .sheet .shut { position: absolute; top: 10px; left: 8px; right: auto; width: auto; height: 36px; padding: 0 12px 0 8px;
+    border-radius: 10px; font-size: 0; color: var(--ink); }
+  .board .shut::before, .sheet .shut::before { content: "\2039  Back"; white-space: pre; font: 500 16px/36px var(--body); }
+  .board .b-head { flex-wrap: wrap; }
+  .board .b-acts { flex-wrap: wrap; }
+}

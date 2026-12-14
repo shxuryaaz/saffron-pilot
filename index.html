@@ -16,6 +16,13 @@
 <script>if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});</script>
 </head>
 <body>
+<!-- Phones only: a bar with the menu button; the side panel slides in over the page. -->
+<header class="topbar">
+  <button id="menu" type="button" aria-label="Menu"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M3 6h14M3 10h14M3 14h14"/></svg></button>
+  <span class="name">Saffron</span>
+  <button id="new-top" class="new-top" type="button" aria-label="New topic"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
+</header>
+<div class="scrim" id="scrim"></div>
 
 <aside class="side" aria-label="Topics">
   <div class="brand">
@@ -35,6 +42,10 @@
   <button class="plain" id="board-open" type="button" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="2.5" width="4.5" height="11" rx="1"/><rect x="9" y="2.5" width="4.5" height="6.5" rx="1"/></svg>
     Orders
+  </button>
+  <button class="plain" id="today-open" type="button" hidden>
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
+    Today’s list
   </button>
 
   <nav class="topics" id="topics" aria-label="Earlier topics"></nav>
@@ -63,7 +74,7 @@
     <label class="switch">
       <input type="checkbox" id="keep">
       <span class="track" aria-hidden="true"></span>
-      Keep history on this Mac
+      Keep history on this device
     </label>
     <button class="clear" id="clear" type="button" hidden>Clear history</button>
     <p class="fine" id="fine"></p>
@@ -152,5 +163,17 @@
 <script src="/static/orders.js"></script>
 <script src="/static/files.js"></script>
 <script src="/static/app.js"></script>
+<script>
+// Phones: the menu slides in from the left, and anything picked in it closes it again.
+(() => {
+  const body = document.body, $ = id => document.getElementById(id);
+  const todayBtn = () => document.querySelector('#tries [data-act=today]');
+  $('menu').addEventListener('click', () => { $('today-open').hidden = !todayBtn(); body.classList.add('menu'); });
+  $('scrim').addEventListener('click', () => body.classList.remove('menu'));
+  document.querySelector('.side').addEventListener('click', e => { if (e.target.closest('button')) body.classList.remove('menu'); });
+  $('today-open').addEventListener('click', () => { const b = todayBtn(); if (b) b.click(); });
+  $('new-top').addEventListener('click', () => $('new').click());
+})();
+</script>
 </body>
 </html>
