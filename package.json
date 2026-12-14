@@ -1,0 +1,8 @@
+{
+  "name": "saffron-pilot",
+  "private": true,
+  "type": "module",
+  "engines": { "node": ">=22" },
+  "scripts": { "start": "node server.mjs", "test": "node --test" },
+  "dependencies": { "postgres": "^3.4.5" }
+}

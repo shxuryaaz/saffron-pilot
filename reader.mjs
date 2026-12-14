@@ -1,0 +1,148 @@
+// Reads each connected mailbox into Postgres: newest mail first, back to MAIL_LIMIT per mailbox,
+// then only what is new. A mail that reached both people is stored once (keyed by its Message-ID).
+// Every step saves where it got to, so a restart carries on instead of starting over.
+import postgres from 'postgres';
+
+const LIMIT = Number(process.env.MAIL_LIMIT || 10000);
+const BODY_CAP = 20000;
+const GMAIL = 'https://gmail.googleapis.com/gmail/v1/users/me/';
+const keys = () => JSON.parse(process.env.GOOGLE_KEYS || '[]');   // [{ email, refresh_token }]
+export const sql = process.env.DATABASE_URL ? postgres(process.env.DATABASE_URL, { max: 3, onnotice: () => {} }) : null;
+
+const SCHEMA = `
+create table if not exists mails (
+  message_id text primary key,
+  mailbox text not null, gmail_id text not null, thread_id text not null,
+  sent_at timestamptz, from_addr text, to_addr text, cc_addr text, subject text,
+  body text, files jsonb not null default '[]', labels text[],
+  read_at timestamptz not null default now());
+create index if not exists mails_sent on mails (sent_at desc);
+create table if not exists mail_boxes (
+  mailbox text not null, gmail_id text not null, thread_id text not null,
+  message_id text not null references mails on delete cascade,
+  primary key (mailbox, gmail_id));
+create table if not exists boxes (
+  mailbox text primary key, oldest bigint, newest bigint, backfilled int not null default 0,
+  done boolean not null default false, error text, updated_at timestamptz not null default now());`;
+
+// ---- a Gmail message as stored: pure, so it is checked in reader.test.mjs ----
+const text = data => Buffer.from(data, 'base64url').toString('utf8');
+export function bodyOf(payload) {
+  const parts = [], walk = p => { parts.push(p); (p.parts || []).forEach(walk); };
+  walk(payload);
+  const pick = type => parts.find(p => p.mimeType === type && p.body && p.body.data);
+  const plain = pick('text/plain'), page = pick('text/html');
+  const raw = plain ? text(plain.body.data)
+    : page ? text(page.body.data).replace(/<(style|script)[\s\S]*?<\/\1>/gi, ' ').replace(/<br\s*\/?>|<\/p>|<\/div>|<\/tr>/gi, '\n')
+      .replace(/<[^>]+>/g, ' ').replace(/&nbsp;/g, ' ').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'") : '';
+  return raw.replace(/\r/g, '').replace(/[ \t]+/g, ' ').replace(/\n\s*\n+/g, '\n').trim().slice(0, BODY_CAP);
+}
+export function parseMessage(m, mailbox) {
+  const head = name => ((m.payload.headers || []).find(h => h.name.toLowerCase() === name) || {}).value || '';
+  const files = [], walk = p => { if (p.filename) files.push({ name: p.filename, type: p.mimeType, size: p.body?.size || 0, id: p.body?.attachmentId || '' }); (p.parts || []).forEach(walk); };
+  walk(m.payload);
+  return {
+    message_id: head('message-id').trim() || `gmail:${mailbox}:${m.id}`,
+    mailbox, gmail_id: m.id, thread_id: m.threadId,
+    sent_at: new Date(Number(m.internalDate)),
+    from_addr: head('from'), to_addr: head('to'), cc_addr: head('cc'), subject: head('subject'),
+    body: bodyOf(m.payload) || m.snippet || '', files, labels: m.labelIds || [],
+  };
+}
+
+// ---- Google ----
+const tokens = new Map();   // email -> { token, until }
+export async function accessToken(email) {
+  const t = tokens.get(email);
+  if (t && Date.now() < t.until) return t.token;
+  const key = keys().find(k => k.email === email);
+  if (!key) throw new Error(`No Google key for ${email}`);
+  const r = await fetch('https://oauth2.googleapis.com/token', { method: 'POST', body: new URLSearchParams({
+    client_id: process.env.GOOGLE_CLIENT_ID, client_secret: process.env.GOOGLE_CLIENT_SECRET, refresh_token: key.refresh_token, grant_type: 'refresh_token' }) });
+  const d = await r.json();
+  if (!d.access_token) throw new Error(`Google refused the key for ${email}: ${d.error || r.status}`);   // invalid_grant = they changed password or removed access
+  tokens.set(email, { token: d.access_token, until: Date.now() + (d.expires_in - 120) * 1000 });
+  return d.access_token;
+}
+export async function gmail(email, path, tries = 0) {
+  const r = await fetch(GMAIL + path, { headers: { authorization: 'Bearer ' + await accessToken(email) } });
+  if (r.status === 401 && tries < 1) { tokens.delete(email); return gmail(email, path, tries + 1); }
+  if ((r.status === 429 || r.status === 403 || r.status >= 500) && tries < 6) {   // Gmail's per-second limit: wait it out
+    await new Promise(go => setTimeout(go, 500 * 2 ** tries));
+    return gmail(email, path, tries + 1);
+  }
+  if (!r.ok) throw new Error(`Gmail ${r.status} on ${path.split('?')[0]}: ${(await r.text()).slice(0, 200)}`);
+  return r.json();
+}
+
+// ---- reading ----
+async function store(email, ids) {
+  const fresh = await sql`select gmail_id from mail_boxes where mailbox = ${email} and gmail_id in ${sql(ids)}`;
+  const seen = new Set(fresh.map(r => r.gmail_id));
+  const todo = ids.filter(id => !seen.has(id));
+  for (let i = 0; i < todo.length; i += 5) {   // five at a time keeps under Gmail's per-second limit
+    const got = await Promise.all(todo.slice(i, i + 5).map(id => gmail(email, `messages/${id}?format=full`)));
+    for (const m of got) {
+      const row = parseMessage(m, email);
+      await sql.begin(async tx => {
+        await tx`insert into mails ${tx({ ...row, files: tx.json(row.files) })} on conflict (message_id) do nothing`;
+        await tx`insert into mail_boxes ${tx({ mailbox: email, gmail_id: row.gmail_id, thread_id: row.thread_id, message_id: row.message_id })} on conflict do nothing`;
+      });
+    }
+  }
+}
+async function page(email, q, token) {
+  const d = await gmail(email, `messages?maxResults=100&q=${encodeURIComponent(q)}${token ? '&pageToken=' + token : ''}`);
+  return { ids: (d.messages || []).map(m => m.id), next: d.nextPageToken };
+}
+const dateOf = async (email, id) => Number((await gmail(email, `messages/${id}?format=minimal`)).internalDate);
+
+// New mail since the newest one stored.
+async function catchUp(email, box) {
+  if (!box.newest) return;
+  let token, newest = box.newest;
+  do {
+    const p = await page(email, `-in:chats after:${Math.floor(box.newest / 1000)}`, token);
+    if (p.ids.length) { await store(email, p.ids); newest = Math.max(newest, await dateOf(email, p.ids[0])); }
+    token = p.next;
+  } while (token);
+  if (newest !== box.newest) await sql`update boxes set newest = ${newest}, updated_at = now() where mailbox = ${email}`;
+}
+// One page further back in time. Uses before:<oldest> rather than Gmail's page token, so it survives restarts.
+async function backfill(email, box) {
+  if (box.done) return false;
+  const q = '-in:chats' + (box.oldest ? ` before:${Math.floor(box.oldest / 1000)}` : '');
+  const { ids } = await page(email, q);
+  const take = ids.slice(0, Math.max(0, LIMIT - box.backfilled));
+  if (!take.length) { await sql`update boxes set done = true, updated_at = now() where mailbox = ${email}`; return false; }
+  await store(email, take);
+  const oldest = await dateOf(email, take[take.length - 1]);
+  const newest = box.newest || await dateOf(email, take[0]);
+  const backfilled = box.backfilled + take.length;
+  await sql`update boxes set oldest = ${oldest}, newest = ${newest}, backfilled = ${backfilled}, done = ${backfilled >= LIMIT}, error = null, updated_at = now() where mailbox = ${email}`;
+  console.log(`${email}: ${backfilled} read, back to ${new Date(oldest).toISOString().slice(0, 10)}`);
+  return true;
+}
+
+export async function run() {
+  if (!sql) return console.log('No DATABASE_URL: reader off');
+  await sql.unsafe(SCHEMA);
+  for (const { email } of keys()) await sql`insert into boxes (mailbox) values (${email}) on conflict do nothing`;
+  let last = 0;
+  for (;;) {
+    let busy = false;
+    for (const { email } of keys()) {
+      try {
+        const [box] = await sql`select * from boxes where mailbox = ${email}`;
+        if (Date.now() - last > 120e3) await catchUp(email, box);
+        busy = (await backfill(email, (await sql`select * from boxes where mailbox = ${email}`)[0])) || busy;
+        await sql`update boxes set error = null where mailbox = ${email} and error is not null`;
+      } catch (e) {
+        console.error(email, e.message);
+        await sql`update boxes set error = ${e.message.slice(0, 500)}, updated_at = now() where mailbox = ${email}`.catch(() => {});
+      }
+    }
+    if (Date.now() - last > 120e3) last = Date.now();
+    await new Promise(go => setTimeout(go, busy ? 1000 : 120e3));   // fast while reading history, every two minutes after
+  }
+}

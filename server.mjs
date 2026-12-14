@@ -1,0 +1,94 @@
+// Saffron pilot: the page, a pass-guarded way to OpenAI and to the connected Gmail, and the mail reader.
+// Nothing about the client lives in this repo: names, keys and the access code come from the environment.
+import { createServer } from 'node:http';
+import { readFile } from 'node:fs/promises';
+import { timingSafeEqual, createHash } from 'node:crypto';
+import { extname, join, normalize } from 'node:path';
+import { run, gmail } from './reader.mjs';
+
+const ROOT = new URL('.', import.meta.url).pathname;
+const MODEL = process.env.OPENAI_MODEL || 'gpt-5.6-luna';
+const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript', '.css': 'text/css', '.svg': 'image/svg+xml', '.png': 'image/png', '.woff2': 'font/woff2' };
+const mailbox = () => process.env.MAILBOX || (JSON.parse(process.env.GOOGLE_KEYS || '[]')[0] || {}).email;
+
+const pack = () => `window.SaffronPack = ${JSON.stringify({
+  company: process.env.COMPANY || 'Saffron', logo: '', kind: '', googleClientId: '', orders: true,
+  ai: '/api/ai', gmail: '/api/gmail',
+  meeting: `You are working for ${process.env.COMPANY || 'the company'}, answering the people who run its orders.`,
+  synq: 'Saffron reads the company mail and sheets and answers with the source shown, so every answer can be checked.',
+  notes: [],
+})};`;
+
+const sha = s => createHash('sha256').update(String(s)).digest();
+const passOk = req => !!process.env.SAFFRON_PASS && timingSafeEqual(sha(req.headers['x-saffron-pass'] || ''), sha(process.env.SAFFRON_PASS));
+const send = (res, status, body, type = 'application/json') => { res.writeHead(status, { 'content-type': type, 'cache-control': 'no-store' }); res.end(typeof body === 'string' || Buffer.isBuffer(body) ? body : JSON.stringify(body)); };
+const say = (res, status, message) => send(res, status, { error: { message } });
+const bodyOf = req => new Promise((done, fail) => { const c = []; req.on('data', d => c.push(d)); req.on('end', () => done(Buffer.concat(c))); req.on('error', fail); });
+
+// The page's three calls to OpenAI, with only the fields it uses (same rules as the demo's api/ai.mjs).
+const FIELDS = ['instructions', 'input', 'reasoning', 'text', 'tools', 'include'];
+const ROUTES = [['POST', /^responses$/], ['POST', /^files$/], ['DELETE', /^files\/file-[A-Za-z0-9_-]+$/]];
+// ponytail: one in-memory counter per process. Enough to stop a runaway loop; a shared store if the link spreads.
+let seen = [];
+async function ai(req, res, url) {
+  const to = url.searchParams.get('to') || '';
+  if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+  if (!ROUTES.some(([m, p]) => m === req.method && p.test(to))) return say(res, 404, 'Not something this link does.');
+  if (!process.env.OPENAI_API_KEY) return say(res, 503, 'This link is not set up to ask OpenAI yet.');
+  seen = seen.filter(t => Date.now() - t < 3600e3);
+  if (seen.length >= 400) return say(res, 429, 'This link has asked a lot in the last hour. Try again in a while.');
+  seen.push(Date.now());
+  const headers = { authorization: `Bearer ${process.env.OPENAI_API_KEY}` };
+  let body;
+  if (to === 'responses') {
+    let ask;
+    try { ask = JSON.parse(await bodyOf(req)); } catch { return say(res, 400, 'Could not open what was sent.'); }
+    const kept = Object.fromEntries(FIELDS.filter(f => f in ask).map(f => [f, ask[f]]));
+    if (kept.tools && !(Array.isArray(kept.tools) && kept.tools.every(t => t && t.type === 'function'))) return say(res, 400, 'Not something this link does.');
+    body = JSON.stringify({ ...kept, model: MODEL, stream: true, store: false, max_output_tokens: 8000 });
+    headers['content-type'] = 'application/json';
+  } else if (req.method === 'POST') {
+    body = await bodyOf(req);
+    headers['content-type'] = req.headers['content-type'] || '';
+  }
+  let r;
+  try { r = await fetch('https://api.openai.com/v1/' + to, { method: req.method, headers, body }); } catch { return say(res, 502, 'Could not reach OpenAI.'); }
+  if (!r.ok) console.error('openai', to, r.status);
+  res.writeHead(r.status, { 'content-type': r.headers.get('content-type') || 'application/json', 'cache-control': 'no-store' });
+  for await (const chunk of r.body) res.write(chunk);
+  res.end();
+}
+
+// Read-only Gmail for the page, with the stored key: only listing and opening mail and threads.
+const GMAIL_PATHS = /^(profile|messages|threads)(\/[A-Za-z0-9]+)?$/;
+async function mail(req, res, url) {
+  if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+  const path = url.pathname.slice('/api/gmail/'.length);
+  if (req.method !== 'GET' || !GMAIL_PATHS.test(path)) return say(res, 404, 'Not something this link does.');
+  try { send(res, 200, await gmail(mailbox(), path + url.search)); }
+  catch (e) { console.error('gmail', e.message); say(res, 502, 'Gmail did not answer. Try again in a minute.'); }
+}
+
+async function file(res, path) {
+  const safe = normalize(path);
+  if (safe !== 'index.html' && !safe.startsWith('static/')) return say(res, 404, 'Not found.');
+  try { send(res, 200, await readFile(join(ROOT, safe)), TYPES[extname(safe)] || 'application/octet-stream'); }
+  catch { say(res, 404, 'Not found.'); }
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://x');
+  try {
+    if (url.pathname === '/health') return send(res, 200, 'ok', 'text/plain');
+    if (url.pathname === '/static/pack.js') return send(res, 200, pack(), 'text/javascript');
+    if (url.pathname === '/api/ai') return await ai(req, res, url);
+    if (url.pathname.startsWith('/api/gmail/')) return await mail(req, res, url);
+    if (url.pathname === '/') return await file(res, 'index.html');
+    if (url.pathname.startsWith('/static/')) return await file(res, url.pathname.slice(1));
+    say(res, 404, 'Not found.');
+  } catch (e) { console.error(e); if (!res.headersSent) say(res, 500, 'Something broke.'); else res.end(); }
+}).listen(process.env.PORT || 3000, () => console.log('listening on', process.env.PORT || 3000));
+
+// Render's free plan sleeps after 15 quiet minutes, which would stop the reader. Visiting ourselves keeps it up.
+if (process.env.RENDER_EXTERNAL_URL) setInterval(() => fetch(process.env.RENDER_EXTERNAL_URL + '/health').catch(() => {}), 10 * 60e3);
+run().catch(e => console.error('reader stopped', e));
