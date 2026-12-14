@@ -716,7 +716,7 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
         + `<div class="b-mid"><button type="button" class="new" data-act="connect"${g.ready ? '' : ' disabled'}><img src="/static/logos/gmail.svg" alt="">${g.ready ? (g.email ? `Reconnect ${esc(g.email)}` : 'Connect Gmail') : 'Gmail is not set up for this link yet'}</button>
            <p class="b-err" role="alert">${esc(v.error || '')}</p></div>`;
     } else if (v.mode === 'pick') {
-      el.innerHTML = head('Pick a buyer', v.buyers ? `The firms ${esc(g.email)} writes with most, last ${orders.WINDOW.look} days.` : esc(v.step || 'Looking at who you write with') + '…')
+      el.innerHTML = head('Pick a buyer', v.buyers ? `The firms ${esc(g.email)} writes with most, ${meet.stores() ? 'in the newest 2,000 mails' : `last ${orders.WINDOW.look} days`}.` : esc(v.step || 'Looking at who you write with') + '…')
         + `<p class="b-err" role="alert">${esc(v.error || '')}</p>`
         + (v.buyers ? `<form class="b-type"><input id="b-who" autocomplete="off" spellcheck="false" placeholder="Type a buyer’s name or mail address" aria-label="A buyer’s name or mail address"><button type="submit" class="ghost">Read</button></form>
            <div class="buyers">${v.buyers.map((b, n) => `<button type="button" data-buyer="${esc(b.key)}" style="--n:${n}"><b>${esc(b.key)}</b><span>${esc(b.names.join(', ') || 'no names')}</span><em>${b.threads} thread${b.threads === 1 ? '' : 's'}</em><svg viewBox="0 0 16 16" aria-hidden="true"><path d="M6.5 3.5 11 8l-4.5 4.5"/></svg></button>`).join('')}</div>`

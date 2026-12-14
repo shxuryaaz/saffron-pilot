@@ -16,10 +16,12 @@ self.addEventListener('push', e => {
 self.addEventListener('notificationclick', e => {
   e.notification.close();
   const url = new URL(e.notification.data.url || '/', self.location.origin).href;
-  e.waitUntil(self.clients.matchAll({ type: 'window', includeUncontrolled: true }).then(async list => {
+  e.waitUntil((async () => {
+    // A note the page picks up whenever it opens or comes to the front: iPhone can drop the address on the way.
+    await (await caches.open('saffron')).put('/pending-open', new Response(url));
+    const list = await self.clients.matchAll({ type: 'window', includeUncontrolled: true });
     const open = list.find(c => c.url.startsWith(self.location.origin));
-    // Already open: tell the page (iPhone cannot move an open app to a new address), then bring it forward.
-    if (open) { open.postMessage({ open: url }); return open.focus(); }
-    return self.clients.openWindow(url);
-  }));
+    if (open) { open.postMessage({ open: url }); try { await open.focus(); } catch { /* iPhone may refuse; the note waits */ } return; }
+    await self.clients.openWindow(url);
+  })());
 });

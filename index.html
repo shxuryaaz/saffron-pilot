@@ -220,8 +220,22 @@
     if (o) window.SaffronApp.openStyle(decodeURIComponent(o[1]));
     else if (a) window.SaffronApp.ask(decodeURIComponent(a[1]));
   };
-  if (/[#&](order|ask)=/.test(location.hash)) { const h = location.hash; history.replaceState(null, '', location.pathname); setTimeout(() => go(h), 600); }
-  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) go(new URL(e.data.open, location.href).hash); });
+  // The worker's note: read once, then thrown away, so a tap opens its order exactly once.
+  const pending = async () => {
+    try {
+      const c = await caches.open('saffron'), r = await c.match('/pending-open');
+      if (!r) return;
+      await c.delete('/pending-open');
+      go(new URL(await r.text(), location.href).hash);
+    } catch (e) { /* no cache storage */ }
+  };
+  if (/[#&](order|ask)=/.test(location.hash)) {
+    const h = location.hash; history.replaceState(null, '', location.pathname);
+    if (window.caches) caches.open('saffron').then(c => c.delete('/pending-open')).catch(() => {});
+    setTimeout(() => go(h), 600);
+  } else setTimeout(pending, 600);
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pending(); });
+  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) pending(); });
 
   // Your mail: how much is in, how far back, when new mail was last checked. Counts only.
   const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };
