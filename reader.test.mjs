@@ -5,7 +5,7 @@ import { parseMessage } from './reader.mjs';
 const b64 = s => Buffer.from(s).toString('base64url');
 test('a mail is stored with its own Message-ID, plain text first, attachments listed', () => {
   const m = { id: 'g1', threadId: 't1', internalDate: '1765700000000', labelIds: ['INBOX'], snippet: 'snip', payload: {
-    headers: [{ name: 'Message-ID', value: ' <abc@x> ' }, { name: 'From', value: 'Buyer <b@x.com>' }, { name: 'Subject', value: 'OB 285 8698 lab dip' }],
+    headers: [{ name: 'Message-ID', value: ' <abc@x> ' }, { name: 'From', value: 'Buyer <b@x.com>' }, { name: 'Subject', value: 'Style 1234 lab dip' }],
     mimeType: 'multipart/mixed', parts: [
       { mimeType: 'multipart/alternative', parts: [
         { mimeType: 'text/plain', body: { data: b64('Lab dip  approved.\r\n\r\n\r\nThanks') } },

@@ -17,7 +17,7 @@
   // OpenAI under your own key (meet.js). Nothing scripted, no sign-in.
   const MEET = document.documentElement.hasAttribute('data-meet');
   const meet = window.SaffronMeet, pack = window.SaffronPack;
-  // A pack may switch on the orders board and dropped files (pack-sanya.js does).
+  // A pack may switch on the orders board and dropped files.
   const ORDERS = MEET && pack && pack.orders, orders = window.SaffronOrders, dropped = window.SaffronFiles;
   const MEETING_KEY = 'saffron.meet.transcript';
 
