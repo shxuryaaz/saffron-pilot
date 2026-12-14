@@ -773,24 +773,28 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
   }
   async function pickBuyer() {
     showBoard('pick', { step: 'Looking at who you write with' });
+    document.body.classList.add('working');
     try {
       const buyers = await orders.buyers(step => { if (state.bv.mode === 'pick' && !state.bv.buyers) { state.bv.step = step; drawBoard(); } });
       showBoard('pick', { buyers });
     } catch (e) { showBoard(meet.gmail.on ? 'pick' : 'connect', { buyers: [], error: e.message }); }
+    document.body.classList.remove('working');
   }
   const norm = s => String(s || '').replace(/\s/g, '').toUpperCase();
   const orderOf = (board, style) => board && board.orders.find(o => norm(o.name).includes(norm(style)));
   async function readBuyer(who, { fresh = false, open = '' } = {}) {
+    document.body.classList.add('working');
+    if (state.bv.mode !== 'reading') showBoard('reading', { who, step: fresh ? 'Finding the mail' : 'Opening the orders', buyers: state.bv.buyers });
     if (!fresh) {   // sorted before: open it at once, at no cost
       const was = await orders.saved(who);
       if (was) {
+        document.body.classList.remove('working');
         state.board = was; orders.keep(was, false); drawTries();
         const o = open && orderOf(was, open);
         return o ? showBoard('order', { order: o.id }) : showBoard('board');
       }
     }
-    document.body.classList.add('working');
-    showBoard('reading', { who, step: 'Finding the mail', buyers: state.bv.buyers });
+    state.bv.step = 'Finding the mail'; drawBoard();
     orb.setState('thinking');
     try {
       const board = await orders.read(who, {
@@ -1144,12 +1148,12 @@ Let me know if you want me to prepare for Ralph and Company as well.`,
       const b = e.target.closest('button');
       if (!b) return;
       if (b.dataset.order) return showBoard('order', { order: b.dataset.order });
-      if (b.dataset.buyer) return withMail(() => readBuyer(b.dataset.buyer));
+      if (b.dataset.buyer) { showBoard('reading', { who: b.dataset.buyer, step: 'Opening the orders', buyers: state.bv.buyers }); return withMail(() => readBuyer(b.dataset.buyer)); }
       const act = b.dataset.act;
       if (act === 'close') closeBoard();
       else if (act === 'back') showBoard('board');
       else if (act === 'today') todaySheet();
-      else if (act === 'connect' || act === 'pick') withMail(pickBuyer);
+      else if (act === 'connect' || act === 'pick') { showBoard('pick', { step: 'Looking at who you write with' }); withMail(pickBuyer); }
       else if (act === 'again') withMail(() => readBuyer(state.board.who, { fresh: true }));
     });
     $('board').addEventListener('submit', e => {
