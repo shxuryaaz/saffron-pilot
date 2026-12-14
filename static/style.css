@@ -453,6 +453,13 @@ body.boarding #board-open { background: var(--surface); border-color: var(--ink)
   *, *::before, *::after { animation: none !important; transition-duration: .01ms !important; }
 }
 
+/* A short message near the bottom of the screen (test notification and the like). */
+.toast { position: fixed; z-index: 40; left: 50%; bottom: calc(96px + env(safe-area-inset-bottom)); transform: translateX(-50%);
+  width: max-content; max-width: calc(100% - 32px); margin: 0; padding: 11px 16px; border-radius: 12px; background: var(--ink); color: #fff;
+  font-size: 14px; line-height: 1.35; box-shadow: 0 10px 30px -10px rgba(10,10,10,.45); animation: rise .3s var(--ease) both; }
+.toast[hidden] { display: none; }
+#test-push { margin-top: 0; }
+
 /* ---- phones: a top bar, the side panel slides in from the left, and the chat scrolls
    between the bar and the ask box pinned at the bottom. Orders and Today's list fill the screen. ---- */
 .topbar, .scrim { display: none; }

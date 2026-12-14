@@ -23,6 +23,7 @@
   <button id="new-top" class="new-top" type="button" aria-label="New topic"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 4v12M4 10h12"/></svg></button>
 </header>
 <div class="scrim" id="scrim"></div>
+<p class="toast" id="toast" role="status" aria-live="polite" hidden></p>
 
 <aside class="side" aria-label="Topics">
   <div class="brand">
@@ -46,6 +47,10 @@
   <button class="plain" id="today-open" type="button" hidden>
     <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M3 4.5h10M3 8h10M3 11.5h6"/></svg>
     Today’s list
+  </button>
+  <button class="plain" id="test-push" type="button">
+    <svg viewBox="0 0 16 16" aria-hidden="true"><path d="M4 11V7a4 4 0 0 1 8 0v4l1 1.5H3L4 11Z"/><path d="M6.5 14a1.6 1.6 0 0 0 3 0"/></svg>
+    Send a test notification
   </button>
 
   <nav class="topics" id="topics" aria-label="Earlier topics"></nav>
@@ -173,6 +178,35 @@
   document.querySelector('.side').addEventListener('click', e => { if (e.target.closest('button')) body.classList.remove('menu'); });
   $('today-open').addEventListener('click', () => { const b = todayBtn(); if (b) b.click(); });
   $('new-top').addEventListener('click', () => $('new').click());
+
+  // A short message at the bottom of the screen.
+  let hide;
+  const toast = text => { const t = $('toast'); t.textContent = text; t.hidden = false; clearTimeout(hide); hide = setTimeout(() => { t.hidden = true; }, 6000); };
+  const bytes = b64 => Uint8Array.from(atob(b64.replace(/-/g, '+').replace(/_/g, '/')), c => c.charCodeAt(0));
+  // Test notification: ask once for permission, hand the server this phone's push address, and it sends one in 5 seconds.
+  $('test-push').addEventListener('click', async () => {
+    if (!('serviceWorker' in navigator) || !('PushManager' in window) || !('Notification' in window))
+      return toast(/iPhone|iPad/.test(navigator.userAgent) ? 'Add Saffron to your Home Screen first, then open it from there.' : 'This browser cannot show notifications.');
+    const allowed = await Notification.requestPermission();   // first, while the tap still counts
+    if (allowed !== 'granted') return toast('Notifications are off for Saffron. Turn them on in your phone’s Settings.');
+    try {
+      const reg = await navigator.serviceWorker.ready;
+      const key = await (await fetch('/api/push/key')).text();
+      if (!key) return toast('Notifications are not set up on this link yet.');
+      const sub = (await reg.pushManager.getSubscription()) || (await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: bytes(key) }));
+      let pass = '';
+      try { pass = localStorage.getItem('saffron.meet.pass') || ''; } catch (e) { /* no storage */ }
+      const r = await fetch('/api/push/test', { method: 'POST', headers: { 'content-type': 'application/json', 'x-saffron-pass': pass }, body: JSON.stringify(sub) });
+      toast(r.ok ? 'Sent. Lock your phone: it arrives in about 5 seconds.' : r.status === 401 ? 'Enter the access code in Settings first.' : 'Could not send it. Try again.');
+    } catch (e) { toast('Could not turn on notifications on this phone.'); }
+  });
+
+  // Opened from a notification: ask its question straight away.
+  const ask = /[#&]ask=([^&]+)/.exec(location.hash);
+  if (ask) {
+    history.replaceState(null, '', location.pathname);
+    setTimeout(() => { $('q').value = decodeURIComponent(ask[1]); $('q').dispatchEvent(new Event('input')); $('ask').requestSubmit(); }, 500);
+  }
 })();
 </script>
 </body>
