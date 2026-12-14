@@ -529,7 +529,10 @@ body.thinking .topbar::after, body.working .topbar::after { opacity: 1; }
   .sheet, .sheet.out { position: fixed; z-index: 13; top: var(--bar); left: 0; right: 0; bottom: 0; width: auto; padding: 56px 18px 40px;
     border-radius: 0; border: 0; box-shadow: none; transform: none; animation: rise .4s var(--ease) both; }
   .sheet.out { opacity: 0; transform: translateY(30px); }
-  body.boarding .sheet { z-index: 13; }   /* Today's list opens over Orders, not behind it */
+  body.boarding .sheet { z-index: 13; }
+  /* an order's own page: one way back, to all orders, at the top left */
+  .board .b-head:has(.back) .shut { display: none; }
+  .board .b-head .back { position: absolute; top: 10px; left: 8px; height: 36px; font-size: 16px; }   /* Today's list opens over Orders, not behind it */
   .board .shut, .sheet .shut { position: absolute; top: 10px; left: 8px; right: auto; width: auto; height: 36px; padding: 0 12px 0 8px;
     border-radius: 10px; font-size: 0; color: var(--ink); }
   .board .shut::before, .sheet .shut::before { content: "\2039  Back"; white-space: pre; font: 500 16px/36px var(--body); }
