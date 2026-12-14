@@ -234,6 +234,7 @@
     if (window.caches) caches.open('saffron').then(c => c.delete('/pending-open')).catch(() => {});
     setTimeout(() => go(h), 600);
   } else setTimeout(pending, 600);
+  window.addEventListener('hashchange', () => { if (/[#&](order|ask)=/.test(location.hash)) { const h = location.hash; history.replaceState(null, '', location.pathname); go(h); } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pending(); });
   if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) pending(); });
 
