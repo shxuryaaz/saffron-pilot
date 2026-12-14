@@ -323,7 +323,7 @@ An answer that cites nothing still ends with the line SOURCES.`;
       buffer = events.pop();
       for (const event of events) {
         const data = event.split('\n').find(l => l.startsWith('data: '));
-        if (!data) continue;
+        if (!data || data === 'data: [DONE]') continue;   // OpenRouter's end-of-stream line
         const d = JSON.parse(data.slice(6));
         if (d.type === 'response.output_text.delta') onDelta(d.delta);
         else if (d.type === 'response.completed' || d.type === 'response.incomplete') done = d.response;
