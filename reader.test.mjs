@@ -39,3 +39,24 @@ test('sheet rows keep their row number, skip blank rows, and take the style from
   assert.equal(rows[2].cells['Fabric Status'], undefined);
   assert.match(rows[1].text, /STYLE NO: OB 123456; Del Date: 1-Oct; Fabric Name: Rib; Fabric Status: COMPLETE/);
 });
+
+import { changesOf } from './reader.mjs';
+test('sheet changes: a row inserted above is not a change; an edited cell and a new style are', () => {
+  const r = (row, style, status, inHouse) => ({ tab: 'Main Sheet', row, style, cells: { 'STYLE NO': style, 'PO NO': '1', 'Fabric Status': status, 'Bulk In house': inHouse } });
+  const before = [r(2, 'OB1', 'PENDING', ''), r(3, 'OB2', 'COMPLETE', '10')];
+  const after = [r(2, 'OB9', 'PENDING', ''), r(3, 'OB1', 'COMPLETE', '610'), r(4, 'OB2', 'COMPLETE', '10')];
+  const c = changesOf(before, after);
+  assert.deepEqual(c.map(x => [x.style, x.added, x.what]), [
+    ['OB9', true, []],
+    ['OB1', false, [['Fabric Status', 'PENDING', 'COMPLETE'], ['Bulk In house', '', '610']]],
+  ]);
+});
+
+import { sheetNote } from './reader.mjs';
+test('a sheet notification names the style and leads with a status change', () => {
+  const n = sheetNote('SANYA FABRIC', [{ style: 'OB1', tab: 'Main Sheet', row: 3, added: false, what: [['Bulk In house', '', '610'], ['Fabric Status', 'PENDING', 'COMPLETE']] },
+                                       { style: 'OB9', tab: 'Main Sheet', row: 9, added: true, what: [] }]);
+  assert.equal(n.title, 'SANYA FABRIC updated · OB1');
+  assert.equal(n.body, 'Fabric Status: PENDING → COMPLETE (Main Sheet, row 3) · 1 more row');
+  assert.match(n.url, /#ask=What%20is%20the%20fabric%20status%20of%20OB1/);
+});

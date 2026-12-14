@@ -236,7 +236,12 @@
   } else setTimeout(pending, 600);
   window.addEventListener('hashchange', () => { if (/[#&](order|ask)=/.test(location.hash)) { const h = location.hash; history.replaceState(null, '', location.pathname); go(h); } });
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') pending(); });
-  if ('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) pending(); });
+  window.addEventListener('focus', pending);     // tapped while the app was already in front
+  window.addEventListener('pageshow', pending);
+  if ('serviceWorker' in navigator) {
+    navigator.serviceWorker.addEventListener('message', e => { if (e.data && e.data.open) pending(); });
+    navigator.serviceWorker.startMessages();     // iPhone holds the worker's messages until the page asks for them
+  }
 
   // Your mail: how much is in, how far back, when new mail was last checked. Counts only.
   const ago = iso => { const m = Math.round((Date.now() - new Date(iso)) / 60000); return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`; };

@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { timingSafeEqual, createHash } from 'node:crypto';
 import { extname, join, normalize } from 'node:path';
 import * as webpush from 'web-push';
-import { run, gmail, sql, beat } from './reader.mjs';
+import { run, gmail, sql, beat, watch, sheetNote } from './reader.mjs';
 
 const ROOT = new URL('.', import.meta.url).pathname;
 // Answers and the orders board: GPT-6.2 Sol through OpenRouter (the 5 Dec plan). A question carrying a dropped PDF
@@ -50,6 +50,18 @@ async function testAlert() {
   return { title: `New mail on ${style}`, body: `${who}: ${m.subject.replace(/^((re|fwd?|fw):\s*)+/i, '')}`.slice(0, 160),
            url: `/#order=${encodeURIComponent(style)}`, tag: 'saffron-test' };
 }
+// Every phone that turned notifications on.
+async function sendAll(note) {
+  if (!sql || !process.env.VAPID_PUBLIC_KEY) return;
+  for (const { endpoint, sub } of await sql`select endpoint, sub from push_subs`) {
+    await webpush.sendNotification(sub, JSON.stringify(note)).catch(async e => {
+      if (e.statusCode === 404 || e.statusCode === 410) await sql`delete from push_subs where endpoint = ${endpoint}`;
+      else console.error('push', e.statusCode, e.body);
+    });
+  }
+}
+const onSheetChange = async (name, changes) => { console.log(`sheet ${name}: ${changes.length} rows changed`); await sendAll(sheetNote(name, changes)); };
+
 async function push(req, res) {
   if (!passOk(req)) return say(res, 401, 'Wrong access code.');
   if (!process.env.VAPID_PUBLIC_KEY) return say(res, 503, 'Notifications are not set up on this link yet.');
@@ -58,6 +70,9 @@ async function push(req, res) {
   let host = '';
   try { const u = new URL(sub.endpoint); host = u.protocol === 'https:' ? u.hostname : ''; } catch { /* not a URL */ }
   if (!PUSH_HOSTS.test(host) || !sub.keys || !sub.keys.p256dh || !sub.keys.auth) return say(res, 400, 'That is not a phone push address.');
+  // Kept so this phone also gets real alerts (a sheet change); a push service that says "gone" removes it.
+  if (sql) await sql`insert into push_subs (endpoint, sub) values (${sub.endpoint}, ${sql.json({ endpoint: sub.endpoint, keys: sub.keys })})
+    on conflict (endpoint) do update set sub = excluded.sub`.catch(e => console.error('push save', e.message));
   const note = await testAlert();
   // Five seconds, so there is time to lock the phone and watch it arrive.
   setTimeout(() => webpush.sendNotification({ endpoint: sub.endpoint, keys: sub.keys }, JSON.stringify(note)).catch(e => console.error('push', e.statusCode, e.body)), 5000);
@@ -240,6 +255,12 @@ createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/mail/')) return await stored(req, res, url);
     if (url.pathname === '/api/boards') return await boards(req, res, url);
     if (url.pathname === '/api/sheet') return await sheet(req, res, url);
+    // Watch the sheets closely (every 20 s) for the next 30 minutes: a live demo.
+    if (url.pathname === '/api/sheet/watch' && req.method === 'POST') {
+      if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+      watch.until = Date.now() + 30 * 60e3;
+      return send(res, 200, { until: new Date(watch.until).toISOString() });
+    }
     if (url.pathname === '/') return await file(res, 'index.html');
     if (url.pathname.startsWith('/static/')) return await file(res, url.pathname.slice(1));
     say(res, 404, 'Not found.');
@@ -248,4 +269,4 @@ createServer(async (req, res) => {
 
 // Render's free plan sleeps after 15 quiet minutes, which would stop the reader. Visiting ourselves keeps it up.
 if (process.env.RENDER_EXTERNAL_URL) setInterval(() => fetch(process.env.RENDER_EXTERNAL_URL + '/health').catch(() => {}), 10 * 60e3);
-run().catch(e => console.error('reader stopped', e));
+run(onSheetChange).catch(e => console.error('reader stopped', e));

@@ -31,6 +31,8 @@ create table if not exists sheet_rows (
   sheet_id text not null, tab text not null, row int not null, style text, cells jsonb not null, text text not null,
   primary key (sheet_id, tab, row));
 create index if not exists sheet_rows_style on sheet_rows (style);
+create table if not exists push_subs (
+  endpoint text primary key, sub jsonb not null, created_at timestamptz not null default now());
 create table if not exists boards (
   mailbox text not null, who text not null, board jsonb not null, read_at timestamptz not null default now(),
   primary key (mailbox, who));`;
@@ -115,7 +117,33 @@ export function rowsOf(values) {
   }
   return out;
 }
-export async function syncSheets() {
+// A row is matched by what it is (tab, style, PO, colour, fabric), not its row number, so a row inserted above it
+// does not read as every row below it changing. Returns [{ style, tab, row, what: [[column, was, now]] , added }].
+const KEY_COLS = ['STYLE NO', 'PO NO', 'ORDER COLOR', 'Fabric Name', 'Fabric Colour'];
+const keyOf = r => [r.tab, ...KEY_COLS.map(c => (r.cells[c] || '').toUpperCase())].join('|');
+export function changesOf(before, after) {
+  const was = new Map(before.map(r => [keyOf(r), r]));
+  const out = [];
+  for (const r of after) {
+    const k = keyOf(r), o = was.get(k);
+    if (!o) { if (r.style) out.push({ style: r.style, tab: r.tab, row: r.row, added: true, what: [] }); continue; }
+    const what = Object.keys({ ...o.cells, ...r.cells }).filter(c => (o.cells[c] || '') !== (r.cells[c] || '')).map(c => [c, o.cells[c] || '', r.cells[c] || '']);
+    if (what.length) out.push({ style: r.style, tab: r.tab, row: r.row, added: false, what });
+  }
+  return out;
+}
+
+// A sheet changed: one notification naming the style and what moved (a status first, then quantities).
+const WEIGHT = c => /status/i.test(c) ? 0 : /in house|pending/i.test(c) ? 1 : 2;
+export function sheetNote(name, changes) {
+  const edits = changes.filter(c => !c.added), first = edits[0] || changes[0];
+  const what = [...(first.what || [])].sort((a, b) => WEIGHT(a[0]) - WEIGHT(b[0]))[0];
+  const more = changes.length > 1 ? ` · ${changes.length - 1} more row${changes.length > 2 ? 's' : ''}` : '';
+  return { title: `${name} updated · ${first.style || first.tab}`,
+    body: (first.added ? `New row in ${first.tab}, row ${first.row}` : `${what[0]}: ${what[1] || 'blank'} → ${what[2] || 'blank'} (${first.tab}, row ${first.row})`) + more,
+    url: first.style ? `/#ask=${encodeURIComponent(`What is the fabric status of ${first.style}?`)}` : '/', tag: `sheet-${first.style || first.tab}` };
+}
+export async function syncSheets(onChange = () => {}) {
   for (const name of SHEETS()) {
     for (const { email } of keys()) {
       const q = encodeURIComponent(`name = '${name.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`);
@@ -123,6 +151,7 @@ export async function syncSheets() {
       if (!f) continue;   // not shared with this person: try the next
       const [was] = await sql`select modified from sheets where sheet_id = ${f.id}`;
       if (was && was.modified === f.modifiedTime) break;
+      const before = was ? await sql`select tab, row, cells from sheet_rows where sheet_id = ${f.id}` : [];
       const meta = await google(email, `https://sheets.googleapis.com/v4/spreadsheets/${f.id}?fields=sheets(properties(title,sheetId))`);
       const tabs = meta.sheets.map(s => s.properties).filter(p => !SKIP_TAB.test(p.title.trim()));
       const ranges = tabs.map(p => 'ranges=' + encodeURIComponent(`'${p.title}'`)).join('&');
@@ -136,6 +165,7 @@ export async function syncSheets() {
           on conflict (sheet_id) do update set name = excluded.name, modified = excluded.modified, tabs = excluded.tabs, rows = excluded.rows, error = null, synced_at = now()`;
       });
       console.log(`sheet ${f.name}: ${all.length} rows from ${tabs.length} tabs`);
+      if (was) { const changes = changesOf(before, all); if (changes.length) await onChange(f.name, changes); }
       break;
     }
   }
@@ -195,12 +225,23 @@ export const beat = { on: false, at: 0 };
 
 export const setup = () => sql.unsafe(SCHEMA);
 
-export async function run() {
+// Watching: the sheet is checked every 20 seconds until this time (a demo in front of the client), else every 15 minutes.
+export const watch = { until: Date.now() + Number(process.env.SHEET_WATCH_MIN || 30) * 60e3 };
+async function sheetLoop(onSheetChange) {
+  for (;;) {
+    await syncSheets(onSheetChange).catch(e => console.error('sheets', e.message));
+    // 20 s steps either way, so a watch asked for mid-wait starts at once
+    for (let t = 0; t === 0 || (t < 15 * 60e3 && Date.now() >= watch.until); t += 20e3) await new Promise(go => setTimeout(go, 20e3));
+  }
+}
+
+export async function run(onSheetChange) {
   if (!sql) return console.log('No DATABASE_URL: reader off');
   await setup();
   for (const { email } of keys()) await sql`insert into boxes (mailbox) values (${email}) on conflict do nothing`;
   await sql`update boxes set done = false where done and backfilled < ${LIMIT}`;   // the limit was raised: carry on (an empty page marks it done again)
-  let last = 0, sheetsAt = 0;
+  sheetLoop(onSheetChange);
+  let last = 0;
   beat.on = true;
   for (;;) {
     beat.at = Date.now();
@@ -217,10 +258,7 @@ export async function run() {
       }
     }
     if (Date.now() - last > 120e3) last = Date.now();
-    if (Date.now() - sheetsAt > 15 * 60e3) {   // the sheets: every 15 minutes, read again only if changed
-      sheetsAt = Date.now();
-      await syncSheets().catch(e => console.error('sheets', e.message));
-    }
+
     await new Promise(go => setTimeout(go, busy ? 1000 : 120e3));   // fast while reading history, every two minutes after
   }
 }
