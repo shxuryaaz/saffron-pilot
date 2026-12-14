@@ -530,6 +530,12 @@ body.thinking .topbar::after, body.working .topbar::after { opacity: 1; }
     border-radius: 0; border: 0; box-shadow: none; transform: none; animation: rise .4s var(--ease) both; }
   .sheet.out { opacity: 0; transform: translateY(30px); }
   body.boarding .sheet { z-index: 13; }
+  /* the order numbers: one row that scrolls sideways, not a broken grid */
+  .board .figs { display: flex; overflow-x: auto; scrollbar-width: none; margin: 18px -16px; padding: 0 16px; }
+  .board .figs::-webkit-scrollbar { display: none; }
+  .board .fig, .board .fig + .fig { flex: 0 0 auto; min-width: 92px; padding: 12px 14px; border-left: 1px solid var(--line); border-top: 0; }
+  .board .fig:first-child { padding-left: 0; border-left: 0; }
+  .board .fig b { font-size: 30px; }
   /* an order's own page: one way back, to all orders, at the top left */
   .board .b-head:has(.back) .shut { display: none; }
   .board .b-head .back { position: absolute; top: 10px; left: 8px; height: 36px; font-size: 16px; }   /* Today's list opens over Orders, not behind it */
