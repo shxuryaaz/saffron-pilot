@@ -24,3 +24,18 @@ test('html-only mail loses its tags; no Message-ID falls back to the mailbox and
   assert.equal(r.body, 'Fabric & trims\nin house');
   assert.equal(r.message_id, 'gmail:me@x.com:g2');
 });
+
+import { rowsOf } from './reader.mjs';
+test('sheet rows keep their row number, skip blank rows, and take the style from above when left blank', () => {
+  const rows = rowsOf([
+    ['File No.', 'STYLE NO', 'Del Date', 'Fabric Name', 'Fabric Status'],
+    ['F-1', 'OB 123456', '1-Oct', 'Terry', 'PENDING'],
+    ['', '', '', 'Rib', 'COMPLETE'],
+    [],
+    ['F-2', 'OB999999', '5-Oct', 'Jersey', ''],
+  ]);
+  assert.deepEqual(rows.map(r => [r.row, r.style, r.cells['Del Date'], r.cells['Fabric Name']]),
+    [[2, 'OB123456', '1-Oct', 'Terry'], [3, 'OB123456', '1-Oct', 'Rib'], [5, 'OB999999', '5-Oct', 'Jersey']]);
+  assert.equal(rows[2].cells['Fabric Status'], undefined);
+  assert.match(rows[1].text, /STYLE NO: OB 123456; Del Date: 1-Oct; Fabric Name: Rib; Fabric Status: COMPLETE/);
+});

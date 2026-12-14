@@ -88,7 +88,7 @@
     const mailRow = mail => ({ label: `${mail.subject} · ${mail.from.replace(/\s*<.*>/, '')}, ${mail.date}`, kind: 'Gmail',
                                url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(ctx.email || '')}#all/${mail.thread}` });
     for (const line of list) {
-      const m = line.match(/^\s*\[?(\d+)\]?[.:)]?\s*(meeting|web|mail|synq|order|sheet|pdf)\s*\|\s*(.+?)\s*$/i);
+      const m = line.match(/^\s*\[?(\d+)\]?[.:)]?\s*(meeting|web|mail|synq|order|sheet|pdf|fabric)\s*\|\s*(.+?)\s*$/i);
       if (!m) continue;
       const kind = m[2].toLowerCase(), value = m[3].replace(/^["“”']+|["“”']+$/g, '');
       let row;
@@ -115,6 +115,12 @@
         const found = sh ? (String(r).match(/\d+/g) || []).map(Number).filter(x => sh.rows.has(x)) : [];
         row = found.length ? { label: found.map(x => `Row ${x}: ${sh.rows.get(x).filter(Boolean).slice(0, 6).join(' \u00b7 ')}`).join('  /  ').slice(0, 260), kind: `${f.name}${f.sheets.length > 1 ? ' \u00b7 ' + sh.name : ''}` }
                     : { label: value, kind: 'Row not found' };
+      } else if (kind === 'fabric') {
+        const [tab, r] = value.split('|').map(x => x.trim());
+        const hit = (ctx.fabric || new Map()).get(`${tab}|${String(r).replace(/\D/g, '')}`);
+        row = hit ? { label: `Row ${hit.row}: ${[hit.cells['STYLE NO'], hit.cells['ORDER COLOR'], hit.cells['Fabric Name'], hit.cells['Fabric Status'], hit.cells['Pending Quantity'] && `pending ${hit.cells['Pending Quantity']}`].filter(Boolean).join(' · ')}`,
+                      kind: `${hit.sheet} · ${hit.tab}`, url: hit.url }
+                  : { label: value, kind: 'Row not found' };
       } else if (kind === 'pdf') {
         // pdf | file number | page | words. The page is opened, not searched: a person checks it by eye.
         const [n, page, ...words] = value.split('|').map(x => x.trim());
@@ -251,6 +257,11 @@
       description: 'Search the user’s Gmail and read the five best matches: sender, date, subject and text of each. Gmail search words work (from:, to:, newer_than:30d, "exact phrase").',
       parameters: { type: 'object', properties: { query: { type: 'string', description: 'The Gmail search' } }, required: ['query'], additionalProperties: false },
     },
+    search_fabric: {
+      type: 'function', name: 'search_fabric',
+      description: 'Search the company fabric sheet (one row per style, PO and colour: delivery date, fabric name, quantity required, bulk in house, pending quantity, fabric status, dyeing mill, who handles it). Search by a style number like OB2817174, or by a few words like a fabric or colour name. Returns matching rows with their tab and row number.',
+      parameters: { type: 'object', properties: { query: { type: 'string', description: 'A style number, or words to find' } }, required: ['query'], additionalProperties: false },
+    },
     show_sheet: {
       type: 'function', name: 'show_sheet',
       description: 'Open a sheet of paper on the page holding a document for the user: a follow-up, minutes, a summary, a brief. Plain text only: no stars, no source numbers in it.',
@@ -270,7 +281,8 @@ You answer from these and nothing else:
 2. COMPANY NOTES: public pages about ${pack().company}, each with an id.
 3. SYNQ NOTES: what Synq AI offers.
 4. MAIL: ${mail ? `the user's Gmail (${mail}), through search_mail. Search it when the question is about mail, about earlier contact, about what was sent or promised before, or when mail would add something real to an answer about the meeting.` : 'not connected. If the question needs mail, say Gmail is not connected and that it is in Settings.'}
-${has.board ? `5. ORDERS: the buyer's orders as Saffron laid them out from the mail (${has.board}). Each line ends with the id of the mail it came from. Dates there are the mails' own dates. Use this first for anything about an order: where it stands, who it waits on, what is late.
+${has.fabric ? `8. FABRIC SHEET: the company's fabric sheet, through search_fabric. Use it for anything about fabric: booked, in house, pending, delivery dates, dyeing. "Bulk In house" is what has arrived and "Pending Quantity" what has not (negative means short). Cite each row you use.
+` : ''}${has.board ? `5. ORDERS: the buyer's orders as Saffron laid them out from the mail (${has.board}). Each line ends with the id of the mail it came from. Dates there are the mails' own dates. Use this first for anything about an order: where it stands, who it waits on, what is late.
 ` : ''}${has.sheets ? `6. SHEETS: spreadsheets the user dropped on the page. Each row starts with its row number (r14).
 ` : ''}${has.pdfs ? `7. PDF FILES: attached to this message, numbered in the order given: ${has.pdfs}.
 ` : ''}
@@ -294,6 +306,7 @@ SOURCES
 [6] sheet | the file's number | the sheet's name | the row number
 [7] pdf | the file's number | the page number | a few of the words on that page
 [8] mail | the id of a mail named in ORDERS
+[9] fabric | the tab name | the row number
 
 An answer that cites nothing still ends with the line SOURCES.`;
 
@@ -354,8 +367,9 @@ An answer that cites nothing still ends with the line SOURCES.`;
     // PDFs go as they are: the model reads each page's words and pictures.
     const input = [{ role: 'user', content: pdfs.length ? [...pdfs.map(f => ({ type: 'input_file', file_id: f.id })), { type: 'input_text', text: stuff }] : stuff },
                    ...history, { role: 'user', content: question }];
-    const has = { board: board ? board.who : '', sheets: sheets.length, pdfs: pdfs.map(f => `file ${f.n} is ${f.name}`).join(', ') };
-    const tools = [TOOLS.show_sheet, ...(mail ? [TOOLS.search_mail] : [])];
+    const has = { board: board ? board.who : '', sheets: sheets.length, pdfs: pdfs.map(f => `file ${f.n} is ${f.name}`).join(', '), fabric: proxied() };
+    const tools = [TOOLS.show_sheet, ...(mail ? [TOOLS.search_mail] : []), ...(proxied() ? [TOOLS.search_fabric] : [])];
+    const fabric = new Map();   // rows read this turn, by "tab|row", so a cited row can be checked and linked
     let text = '';
     for (let step = 0; step < 6; step++) {
       text = '';
@@ -372,6 +386,11 @@ An answer that cites nothing still ends with the line SOURCES.`;
             onStage(`Searching Gmail for “${args.query}”`);
             result = await searchMail(args.query, mails);
             if (!result.length) result = { found: 0, note: 'No mail matched. Try other words once, then answer without mail.' };
+          } else if (c.name === 'search_fabric') {
+            onStage(`Looking in the fabric sheet for “${args.query}”`);
+            const rows = await api(`/api/sheet?q=${encodeURIComponent(args.query)}`);
+            rows.forEach(r => fabric.set(`${r.tab}|${r.row}`, r));
+            result = rows.length ? rows.map(r => ({ tab: r.tab, row: r.row, ...r.cells })) : { found: 0, note: 'No row matched. Try the style number alone, or other words once.' };
           } else if (c.name === 'show_sheet') {
             onStage('Writing it out');
             showSheet({ title: args.title, about: args.about, parts: args.parts.map(p => [p.head, p.items]), from: 'Prepared by Saffron' });
@@ -382,7 +401,7 @@ An answer that cites nothing still ends with the line SOURCES.`;
       }
     }
     if (!text.trim()) throw new Error('No answer came back. Ask again, or ask for one thing at a time.');
-    return finish(text, { transcript, mails, email: board ? board.email : gmail.email, board, files });
+    return finish(text, { transcript, mails, email: board ? board.email : gmail.email, board, files, fabric });
   }
 
   root.SaffronMeet = { MODEL, settings, save, openai, answer, connect, disconnect, fresh, library, mailGet, mailOf, call, api, stores: () => !!proxied(),

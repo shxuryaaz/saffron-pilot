@@ -159,10 +159,28 @@ async function stored(req, res, url) {
   if (what === 'status') {
     const rows = await sql`select x.mailbox, x.backfilled, x.oldest, x.done, x.updated_at, x.error is not null failing,
         (select count(*)::int from mail_boxes b where b.mailbox = x.mailbox) stored from boxes x order by x.mailbox`;
-    return send(res, 200, rows.map(r => ({ name: r.mailbox.split('@')[0], stored: r.stored, oldest: Number(r.oldest) || 0, done: r.done,
-      checked: r.updated_at, failing: r.failing, you: r.mailbox === box })));
+    const sheets = await sql`select name, rows, synced_at from sheets order by name`.catch(() => []);
+    return send(res, 200, [...rows.map(r => ({ name: r.mailbox.split('@')[0], stored: r.stored, oldest: Number(r.oldest) || 0, done: r.done,
+      checked: r.updated_at, failing: r.failing, you: r.mailbox === box })), ...sheets.map(s => ({ sheet: true, name: s.name, rows: s.rows, checked: s.synced_at }))]);
   }
   say(res, 404, 'Not found.');
+}
+
+// The fabric sheet for questions: rows for a style (OB2817174, spaces ignored) or holding all the given words.
+async function sheet(req, res, url) {
+  if (!passOk(req)) return say(res, 401, 'Wrong access code.');
+  if (!sql) return say(res, 503, 'Nothing is stored on this link.');
+  const q = (url.searchParams.get('q') || '').trim().slice(0, 120);
+  if (!q) return say(res, 400, 'Say what to look for.');
+  const styleish = /^[A-Za-z]{0,4}\s?\d{4,}[A-Za-z0-9]*$/.test(q);
+  const words = q.split(/\s+/).filter(w => w.length > 1).slice(0, 6);
+  const rows = styleish
+    ? await sql`select r.tab, r.row, r.cells, s.sheet_id, s.name, s.tabs from sheet_rows r join sheets s using (sheet_id)
+        where r.style like ${likeOf(q.replace(/\s/g, '').toUpperCase())} order by (r.tab = 'Main Sheet') desc, r.tab, r.row limit 30`
+    : words.length ? await sql.unsafe(`select r.tab, r.row, r.cells, s.sheet_id, s.name, s.tabs from sheet_rows r join sheets s using (sheet_id)
+        where ${words.map((_, i) => `r.text ilike $${i + 1}`).join(' and ')} order by (r.tab = 'Main Sheet') desc, r.tab, r.row limit 30`, words.map(likeOf)) : [];
+  send(res, 200, rows.map(r => ({ sheet: r.name, tab: r.tab, row: r.row, cells: r.cells,
+    url: `https://docs.google.com/spreadsheets/d/${r.sheet_id}/edit#gid=${(r.tabs || {})[r.tab] ?? 0}&range=A${r.row}` })));
 }
 
 // Sorted boards are kept per mailbox and buyer, so opening one again costs nothing.
@@ -221,6 +239,7 @@ createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/gmail/')) return await mail(req, res, url);
     if (url.pathname.startsWith('/api/mail/')) return await stored(req, res, url);
     if (url.pathname === '/api/boards') return await boards(req, res, url);
+    if (url.pathname === '/api/sheet') return await sheet(req, res, url);
     if (url.pathname === '/') return await file(res, 'index.html');
     if (url.pathname.startsWith('/static/')) return await file(res, url.pathname.slice(1));
     say(res, 404, 'Not found.');

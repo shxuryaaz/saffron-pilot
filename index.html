@@ -244,12 +244,12 @@
   $('mail-status').addEventListener('click', async () => {
     try {
       const boxes = await window.SaffronMeet.api('/api/mail/status');
-      window.SaffronApp.openSheet({ title: 'Your mail', about: company,
-        parts: boxes.map(b => [b.name.charAt(0).toUpperCase() + b.name.slice(1) + (b.you ? ' · this app' : ''), [
+      window.SaffronApp.openSheet({ title: 'Your mail and sheets', about: company,
+        parts: boxes.map(b => b.sheet ? [b.name, [`${b.rows.toLocaleString('en-IN')} rows read`, `Checked for changes ${ago(b.checked)}`]] : [b.name.charAt(0).toUpperCase() + b.name.slice(1) + (b.you ? ' · this app' : ''), [
           `${b.stored.toLocaleString('en-IN')} mails read`,
           b.oldest ? `Goes back to ${day(b.oldest)}` : 'Starting',
           b.failing ? 'New mail could not be read just now. It will try again.' : `New mail checked ${ago(b.checked)}`]]),
-        from: 'Counts only. Saffron reads mail; it never sends, deletes or changes any.' });
+        from: 'Counts only. Saffron reads mail and sheets; it never sends, deletes or changes anything.' });
     } catch (e) { toast(e.message); }
   });
 })();

@@ -24,6 +24,13 @@ create table if not exists mail_boxes (
 create table if not exists boxes (
   mailbox text primary key, oldest bigint, newest bigint, backfilled int not null default 0,
   done boolean not null default false, error text, updated_at timestamptz not null default now());
+create table if not exists sheets (
+  sheet_id text primary key, name text not null, modified text, tabs jsonb not null default '{}', rows int not null default 0,
+  error text, synced_at timestamptz not null default now());
+create table if not exists sheet_rows (
+  sheet_id text not null, tab text not null, row int not null, style text, cells jsonb not null, text text not null,
+  primary key (sheet_id, tab, row));
+create index if not exists sheet_rows_style on sheet_rows (style);
 create table if not exists boards (
   mailbox text not null, who text not null, board jsonb not null, read_at timestamptz not null default now(),
   primary key (mailbox, who));`;
@@ -78,6 +85,62 @@ export async function gmail(email, path, tries = 0) {
   return r.json();
 }
 
+// ---- sheets ----
+// The named Google Sheets (SHEETS, comma separated; SANYA FABRIC by default) copied into sheet_rows, every row with its
+// tab and row number so an answer can point at it. Copies and drafts are skipped. A sheet is read again only when Drive
+// says it changed. Cells left blank under a style (its second fabric, say) take the style, PO and dates from the row above.
+const SHEETS = () => (process.env.SHEETS || 'SANYA FABRIC').split(',').map(s => s.trim()).filter(Boolean);
+const SKIP_TAB = /^(copy of|draft)/i;
+const CARRY = /^(file no\.?|style no|po issue date|po no|del date)$/i;
+async function google(email, url) {
+  const r = await fetch(url, { headers: { authorization: 'Bearer ' + await accessToken(email) } });
+  if (!r.ok) throw new Error(`Google ${r.status} on ${url.split('?')[0].split('/').slice(-2).join('/')}`);
+  return r.json();
+}
+export function rowsOf(values) {
+  const head = (values[0] || []).map(h => String(h || '').trim());
+  const out = [], last = {};
+  for (let i = 1; i < values.length; i++) {
+    const r = values[i] || [];
+    if (!r.some(c => String(c || '').trim())) continue;
+    const cells = {};
+    head.forEach((h, j) => {
+      if (!h) return;
+      let v = String(r[j] ?? '').trim();
+      if (CARRY.test(h)) { if (v) last[h] = v; else v = last[h] || ''; }
+      if (v) cells[h] = v;
+    });
+    const style = cells['STYLE NO'] || cells['Style No'] || '';
+    out.push({ row: i + 1, style: style.replace(/\s/g, '').toUpperCase(), cells, text: Object.entries(cells).map(([k, v]) => `${k}: ${v}`).join('; ') });
+  }
+  return out;
+}
+export async function syncSheets() {
+  for (const name of SHEETS()) {
+    for (const { email } of keys()) {
+      const q = encodeURIComponent(`name = '${name.replace(/'/g, "\\'")}' and mimeType = 'application/vnd.google-apps.spreadsheet' and trashed = false`);
+      const [f] = (await google(email, `https://www.googleapis.com/drive/v3/files?q=${q}&fields=files(id,name,modifiedTime)&supportsAllDrives=true&includeItemsFromAllDrives=true`)).files || [];
+      if (!f) continue;   // not shared with this person: try the next
+      const [was] = await sql`select modified from sheets where sheet_id = ${f.id}`;
+      if (was && was.modified === f.modifiedTime) break;
+      const meta = await google(email, `https://sheets.googleapis.com/v4/spreadsheets/${f.id}?fields=sheets(properties(title,sheetId))`);
+      const tabs = meta.sheets.map(s => s.properties).filter(p => !SKIP_TAB.test(p.title.trim()));
+      const ranges = tabs.map(p => 'ranges=' + encodeURIComponent(`'${p.title}'`)).join('&');
+      const got = await google(email, `https://sheets.googleapis.com/v4/spreadsheets/${f.id}/values:batchGet?${ranges}&valueRenderOption=FORMATTED_VALUE`);
+      const all = got.valueRanges.flatMap((v, i) => rowsOf(v.values || []).map(r => ({ sheet_id: f.id, tab: tabs[i].title.trim(), ...r })));
+      await sql.begin(async tx => {
+        await tx`delete from sheet_rows where sheet_id = ${f.id}`;
+        for (let i = 0; i < all.length; i += 500) await tx`insert into sheet_rows ${tx(all.slice(i, i + 500).map(r => ({ ...r, cells: tx.json(r.cells) })))}`;
+        await tx`insert into sheets (sheet_id, name, modified, tabs, rows, error, synced_at)
+          values (${f.id}, ${f.name}, ${f.modifiedTime}, ${tx.json(Object.fromEntries(tabs.map(p => [p.title.trim(), p.sheetId])))}, ${all.length}, null, now())
+          on conflict (sheet_id) do update set name = excluded.name, modified = excluded.modified, tabs = excluded.tabs, rows = excluded.rows, error = null, synced_at = now()`;
+      });
+      console.log(`sheet ${f.name}: ${all.length} rows from ${tabs.length} tabs`);
+      break;
+    }
+  }
+}
+
 // ---- reading ----
 async function store(email, ids) {
   const fresh = await sql`select gmail_id from mail_boxes where mailbox = ${email} and gmail_id in ${sql(ids)}`;
@@ -130,12 +193,14 @@ async function backfill(email, box) {
 // When the reader last went round its loop; /health reports trouble if it stops.
 export const beat = { on: false, at: 0 };
 
+export const setup = () => sql.unsafe(SCHEMA);
+
 export async function run() {
   if (!sql) return console.log('No DATABASE_URL: reader off');
-  await sql.unsafe(SCHEMA);
+  await setup();
   for (const { email } of keys()) await sql`insert into boxes (mailbox) values (${email}) on conflict do nothing`;
   await sql`update boxes set done = false where done and backfilled < ${LIMIT}`;   // the limit was raised: carry on (an empty page marks it done again)
-  let last = 0;
+  let last = 0, sheetsAt = 0;
   beat.on = true;
   for (;;) {
     beat.at = Date.now();
@@ -152,6 +217,10 @@ export async function run() {
       }
     }
     if (Date.now() - last > 120e3) last = Date.now();
+    if (Date.now() - sheetsAt > 15 * 60e3) {   // the sheets: every 15 minutes, read again only if changed
+      sheetsAt = Date.now();
+      await syncSheets().catch(e => console.error('sheets', e.message));
+    }
     await new Promise(go => setTimeout(go, busy ? 1000 : 120e3));   // fast while reading history, every two minutes after
   }
 }
