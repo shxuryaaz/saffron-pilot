@@ -86,7 +86,7 @@
     const idx = flatten(ctx.transcript || '');
     const rows = [];
     const mailRow = mail => ({ label: `${mail.subject} · ${mail.from.replace(/\s*<.*>/, '')}, ${mail.date}`, kind: 'Gmail',
-                               url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(ctx.email || '')}#all/${mail.thread}` });
+                               url: `https://mail.google.com/mail/?authuser=${encodeURIComponent(mail.box || ctx.email || '')}#all/${mail.thread}` });
     for (const line of list) {
       const m = line.match(/^\s*\[?(\d+)\]?[.:)]?\s*(meeting|web|mail|synq|order|sheet|pdf|fabric)\s*\|\s*(.+?)\s*$/i);
       if (!m) continue;
@@ -242,6 +242,14 @@
   }
   // The five best matches for a Gmail search, each cut to a page of text.
   async function searchMail(query, mails) {
+    if (proxied()) {   // the link's store: both inboxes, up to 15 mails
+      const found = await api(`/api/mail/search?q=${encodeURIComponent(query)}`);
+      return found.map(m => {
+        const mail = { ...m, date: new Date(m.when).toLocaleDateString('en-GB', { day: 'numeric', month: 'short', year: 'numeric' }) };
+        mails.set(mail.id, mail);
+        return mail;
+      });
+    }
     const found = (await mailGet(`messages?maxResults=5&q=${encodeURIComponent(query)}`)).messages || [];
     return Promise.all(found.map(async f => {
       const mail = mailOf(await mailGet(`messages/${f.id}?format=full`));
@@ -254,7 +262,7 @@
   const TOOLS = {
     search_mail: {
       type: 'function', name: 'search_mail',
-      description: 'Search the user’s Gmail and read the five best matches: sender, date, subject and text of each. Gmail search words work (from:, to:, newer_than:30d, "exact phrase").',
+      description: 'Search the company mail (every inbox Saffron reads) and read the best matches, newest first: sender, date, subject and text of each. Gmail search words work (from:, to:, newer_than:30d, "exact phrase").',
       parameters: { type: 'object', properties: { query: { type: 'string', description: 'The Gmail search' } }, required: ['query'], additionalProperties: false },
     },
     search_fabric: {

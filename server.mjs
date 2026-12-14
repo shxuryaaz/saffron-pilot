@@ -171,6 +171,35 @@ async function stored(req, res, url) {
     }
     return send(res, 200, [...threads.values()]);
   }
+  if (what === 'search') {
+    // Questions: every stored mail, both inboxes, newest first. Understands the Gmail words a model tends to write
+    // (from:, to:, subject:, newer_than:7d, "a phrase"); every other word must appear somewhere in the mail.
+    let q = (url.searchParams.get('q') || '').slice(0, 300);
+    const conds = [], params = [];
+    const p = v => { params.push(v); return '$' + params.length; };
+    q = q.replace(/newer_than:(\d+)([dmy])/gi, (_, n, u) => { conds.push(`m.sent_at > now() - ${p(`${n} ${{ d: 'days', m: 'months', y: 'years' }[u.toLowerCase()]}`)}::interval`); return ' '; });
+    q = q.replace(/older_than:(\d+)([dmy])/gi, (_, n, u) => { conds.push(`m.sent_at < now() - ${p(`${n} ${{ d: 'days', m: 'months', y: 'years' }[u.toLowerCase()]}`)}::interval`); return ' '; });
+    q = q.replace(/\b(from|to|cc|subject):("[^"]+"|\S+)/gi, (_, k, v) => {
+      const col = { from: 'm.from_addr', to: 'm.to_addr', cc: 'm.cc_addr', subject: 'm.subject' }[k.toLowerCase()];
+      conds.push(`${col} ilike ${p(likeOf(v.replace(/"/g, '')))}`); return ' ';
+    });
+    const terms = [...q.matchAll(/"([^"]+)"|(\S+)/g)].map(x => (x[1] || x[2]).replace(/[(){}]/g, '').trim())
+      .filter(t => t.length > 1 && !/^(and|or|the|of|in|on|for|is|-in:\w+|in:\w+|label:\w+|has:\w+|is:\w+)$/i.test(t)).slice(0, 8);
+    const hit = t => { const v = p(likeOf(t)); return `(m.subject ilike ${v} or m.from_addr ilike ${v} or m.to_addr ilike ${v} or m.cc_addr ilike ${v} or m.body ilike ${v})`; };
+    const pick = (where, order) => sql.unsafe(`select m.from_addr, m.to_addr, m.cc_addr, m.subject, m.files, left(m.body, 2500) body,
+        (extract(epoch from m.sent_at) * 1000)::bigint ms, b.gmail_id, b.thread_id, b.mailbox
+      from mails m join lateral (select gmail_id, thread_id, mailbox from mail_boxes x where x.message_id = m.message_id
+        order by (x.mailbox = ${p(box)}) desc limit 1) b on true
+      where ${where || 'true'} order by ${order} limit 15`, params);
+    const base = conds.join(' and ');
+    let rows = await pick([base, ...terms.map(hit)].filter(Boolean).join(' and '), 'm.sent_at desc');
+    if (rows.length < 3 && terms.length > 1) {   // too strict: any of the words, the mails with most of them first
+      const score = terms.map(t => `(case when ${hit(t)} then 1 else 0 end)`).join(' + ');
+      rows = await pick([base, `(${terms.map(hit).join(' or ')})`].filter(Boolean).join(' and '), `${score} desc, m.sent_at desc`);
+    }
+    return send(res, 200, rows.map(r => ({ id: r.gmail_id, thread: r.thread_id, box: r.mailbox, from: r.from_addr || '', to: r.to_addr || '', cc: r.cc_addr || '',
+      subject: r.subject || '(no subject)', when: Number(r.ms), files: (r.files || []).map(f => f.name).filter(Boolean), text: r.body || '' })));
+  }
   if (what === 'status') {
     const rows = await sql`select x.mailbox, x.backfilled, x.oldest, x.done, x.updated_at, x.error is not null failing,
         (select count(*)::int from mail_boxes b where b.mailbox = x.mailbox) stored from boxes x order by x.mailbox`;
